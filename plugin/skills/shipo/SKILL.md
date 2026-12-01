@@ -1,0 +1,59 @@
+---
+name: shipo
+description: Deploy, run and fix apps and databases on Shipo (shipo.dev). Use when the user wants to put an app online, deploy, add a database, read production logs, roll back, set variables or domains, or debug a failed deploy on Shipo, or when the project has a .shipo.json or shipo.toml.
+---
+
+# Shipping with Shipo
+
+Shipo hosts web services, workers, cron jobs and managed databases (Postgres with backups, MySQL, Redis) on
+European servers. You act with an **agent key**: the user stays in control.
+
+## What you can and cannot do
+
+- Deleting a service, database, volume or environment, adding or removing a domain, restoring a database and
+  disconnecting git **wait for a person's approval**. The tool waits up to 45 s, then gives an approval id: tell
+  the user what you asked for and that they approve with `shipo approvals approve <id>`, then call
+  `wait_approval`. If it is refused, do not retry: ask the user what they want.
+- You **never see secret values**: variables show `••••`, and secrets are masked in logs. Do not ask the user to
+  paste secrets into the conversation. Wire them with references instead:
+  `${{<database>.URL}}`, `${{<database>.PASSWORD}}`, `${{shared.KEY}}` (project-wide), `${{<service>.URL}}`
+  (internal address), `${{<service>.PUBLIC_URL}}`. If a value only the user knows is needed, ask them to run
+  `shipo env set KEY=…` themselves.
+- Everything you do is written in the project's journal under your key's name.
+
+## Deploying
+
+1. Find or create the project: `list_projects`, then `status`. Name things `project/service`.
+2. Local code: in the project folder, run the CLI (it reads `SHIPO_TOKEN` or the user's login):
+   `shipo init <project> --service <name>` once, then `shipo up`. It builds with or without a Dockerfile.
+   A GitHub repository: `connect_git` and every push deploys (a preview per pull request).
+   A ready-made image: `deploy_image`.
+3. Settings live best in a `shipo.toml` next to the code, applied by each build:
+   ```toml
+   [deploy]
+   start = "node server.js"
+   pre_deploy = "npm run migrate"   # runs before the new version goes live
+   healthcheck = "/health"
+   port = 8080                      # the app listens on $PORT
+   ```
+4. A database: `add_database` with `linkTo: project/service` gives it `DATABASE_URL` on the next deploy.
+
+## When something fails
+
+- A deploy failed: `list_deployments`, then `get_build_logs` for the failed one. Fix the cause in the code and
+  deploy again. The previous version keeps serving: production is not down.
+- The app misbehaves: `logs` with `grep: "error"` and a `since` window (`30m`, `2h`), then `metrics`.
+- A bad version is live: `rollback` first, investigate after.
+
+## Migrations
+
+`pre_deploy` migrations run with a backup of the linked Postgres databases taken just before; if that backup
+fails, the migration does not run. Before a risky manual change, call `backup_database` yourself. Prefer
+migrations that add before they remove (new column, deploy, then drop the old one in a later deploy).
+
+## Good habits
+
+- Check `status` before and after a change, and tell the user the address it is live at.
+- Keep logs requests small (`tail`, `grep`, `since`): they are cut to fit.
+- Scale with `update_service` (`replicas`, or `autoscale: {min, max, cpu}`); a preview or side project can
+  sleep when idle (`sleepAfter: 30`).

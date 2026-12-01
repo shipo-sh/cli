@@ -1,0 +1,15 @@
+{
+  "name": "shipo",
+  "description": "Shipo for Claude Code: deploy to the European cloud made for agents.",
+  "owner": {
+    "name": "Shipo",
+    "email": "admin@shipo.dev"
+  },
+  "plugins": [
+    {
+      "name": "shipo",
+      "source": "./plugin",
+      "description": "Deploy to Shipo, the European cloud made for agents: the MCP server and a skill to ship safely."
+    }
+  ]
+}
