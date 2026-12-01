@@ -28,12 +28,18 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
   shipo env unset KEY…                  remove variables
+  shipo env --shared [set|unset …]      the project's shared variables
+                                        values may reference others: ${{shared.KEY}}, ${{mydb.PASSWORD}},
+                                        ${{api.URL}} (internal address), ${{api.PUBLIC_URL}}, ${{api.KEY}}
   shipo redeploy                        restart the live version with the current variables
   shipo rollback [DEPLOYMENT]           go back to the previous (or given) deployment
   shipo scale N                         run N instances (applied on the next deploy or redeploy)
   shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
+  shipo set cpu=0.5 memory=1GB          size of each instance (default 1 vCPU, 512 MB)
+  shipo usage [--from 2026-12-01]       what the project used this month
   shipo run                             run a cron service now, outside its schedule
   shipo volume add /data [--size GB]    a disk kept across deploys (list, rm)
+  shipo domain add www.example.tn       your own domain, with HTTPS (list, rm)
   shipo git connect OWNER/REPO          deploy on every push, a preview per pull request
        [--branch main] [--dir apps/web]  (disconnect to stop)
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
@@ -74,6 +80,10 @@ func main() {
 		err = volumeCmd(args)
 	case "git":
 		err = gitCmd(args)
+	case "usage":
+		err = usageCmd(args)
+	case "domain", "domains":
+		err = domainCmd(args)
 	case "db":
 		err = dbCmd(args)
 	case "help", "-h", "--help":
@@ -257,7 +267,7 @@ func status() error {
 	if svc.Kind == "cron" {
 		fmt.Printf("%s/%s  %s\n", l.Project, svc.Slug, svc.where())
 	} else {
-		fmt.Printf("%s/%s  %s  (%d instance%s)\n", l.Project, svc.Slug, svc.where(), svc.Replicas, plural(svc.Replicas))
+		fmt.Printf("%s/%s  %s  (%d instance%s of %s)\n", l.Project, svc.Slug, svc.where(), svc.Replicas, plural(svc.Replicas), svc.size())
 	}
 	if svc.StartCommand != nil {
 		fmt.Printf("start: %s\n", *svc.StartCommand)
@@ -317,6 +327,10 @@ func envCmd(args []string) error {
 		return err
 	}
 	path := "/v1/services/" + l.ServiceID + "/env"
+	// --shared: the project's shared variables, referenced by any service as ${{shared.KEY}}.
+	if len(args) > 0 && args[0] == "--shared" {
+		path, args = "/v1/projects/"+l.Project+"/env", args[1:]
+	}
 	var env map[string]string
 	switch {
 	case len(args) == 0 || args[0] == "list":
@@ -408,6 +422,7 @@ func setCmd(args []string) error {
 		return errors.New(`usage: shipo set start="CMD" | schedule="0 3 * * *"`)
 	}
 	body := map[string]string{}
+	patch := map[string]any{}
 	for _, kv := range args {
 		k, v, ok := strings.Cut(kv, "=")
 		switch {
@@ -417,19 +432,34 @@ func setCmd(args []string) error {
 			body["startCommand"] = v
 		case k == "schedule":
 			body["schedule"] = v
+		case k == "cpu":
+			f, err := strconv.ParseFloat(v, 64)
+			if err != nil {
+				return fmt.Errorf("cpu is a number of vCPU, e.g. cpu=0.5")
+			}
+			patch["cpu"] = f
+		case k == "memory":
+			mb, err := parseMemory(v)
+			if err != nil {
+				return err
+			}
+			patch["memoryMb"] = mb
 		default:
-			return fmt.Errorf("unknown setting %q: start or schedule", k)
+			return fmt.Errorf("unknown setting %q: start, schedule, cpu or memory", k)
 		}
 	}
 	c, l, err := linked()
 	if err != nil {
 		return err
 	}
+	for k, v := range body {
+		patch[k] = v
+	}
 	var svc service
-	if err := c.do("PATCH", "/v1/services/"+l.ServiceID, body, &svc); err != nil {
+	if err := c.do("PATCH", "/v1/services/"+l.ServiceID, patch, &svc); err != nil {
 		return err
 	}
-	fmt.Printf("✓ %s/%s  %s\n", l.Project, svc.Slug, svc.where())
+	fmt.Printf("✓ %s/%s  %s\n  size: %s per instance\n", l.Project, svc.Slug, svc.where(), svc.size())
 	if svc.StartCommand != nil {
 		fmt.Printf("  start: %s\n", *svc.StartCommand)
 	} else {
@@ -449,5 +479,50 @@ func runNow() error {
 		return err
 	}
 	fmt.Printf("✓ started %s; its output: shipo logs\n", out.Job)
+	return nil
+}
+
+func parseMemory(v string) (int, error) {
+	u := strings.ToUpper(strings.TrimSpace(v))
+	mult := 1
+	switch {
+	case strings.HasSuffix(u, "GB"), strings.HasSuffix(u, "G"):
+		mult, u = 1024, strings.TrimRight(u, "GB")
+	case strings.HasSuffix(u, "MB"), strings.HasSuffix(u, "M"):
+		u = strings.TrimRight(u, "MB")
+	}
+	f, err := strconv.ParseFloat(u, 64)
+	if err != nil || f <= 0 {
+		return 0, fmt.Errorf("memory looks like 512MB or 1GB")
+	}
+	return int(f * float64(mult)), nil
+}
+
+func usageCmd(args []string) error {
+	fs := flag.NewFlagSet("usage", flag.ExitOnError)
+	from := fs.String("from", "", "start date (default: the 1st of this month)")
+	to := fs.String("to", "", "end date (default: now)")
+	fs.Parse(args)
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	q := "?from=" + *from + "&to=" + *to
+	var out struct {
+		From, To time.Time
+		Items    []struct {
+			Name                                     string
+			Hours                                    int
+			VCPUHours, MemoryGBHours, StorageGBHours float64
+		}
+	}
+	if err := c.do("GET", "/v1/projects/"+l.Project+"/usage"+q, nil, &out); err != nil {
+		return err
+	}
+	fmt.Printf("%s, %s → %s\n\n%-36s %6s %10s %12s %14s\n", l.Project, out.From.Format("2006-01-02"), out.To.Format("2006-01-02 15:04"),
+		"", "hours", "vCPU·h", "RAM GB·h", "disk GB·h")
+	for _, i := range out.Items {
+		fmt.Printf("%-36s %6d %10.1f %12.1f %14.1f\n", truncate(i.Name, 36), i.Hours, i.VCPUHours, i.MemoryGBHours, i.StorageGBHours)
+	}
 	return nil
 }

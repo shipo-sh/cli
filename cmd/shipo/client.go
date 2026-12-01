@@ -44,6 +44,16 @@ type service struct {
 	GitRepo             *string `json:"gitRepo"`
 	GitBranch           *string `json:"gitBranch"`
 	RootDir             string  `json:"rootDir"`
+	CPUMillis           int32   `json:"cpuMillis"`
+	MemoryMB            int32   `json:"memoryMb"`
+}
+
+func (s service) size() string {
+	mem := fmt.Sprintf("%d MB", s.MemoryMB)
+	if s.MemoryMB%1024 == 0 {
+		mem = fmt.Sprintf("%d GB", s.MemoryMB/1024)
+	}
+	return fmt.Sprintf("%g vCPU, %s", float64(s.CPUMillis)/1000, mem)
 }
 
 // where says where a service runs: its address, or what it is when it has none.
