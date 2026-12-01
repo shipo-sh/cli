@@ -42,6 +42,8 @@ type service struct {
 	CurrentDeploymentID *string `json:"currentDeploymentId"`
 	Kind                string  `json:"kind"`
 	StartCommand        *string `json:"startCommand"`
+	HealthcheckPath     *string `json:"healthcheckPath"`
+	PreDeploy           *string `json:"preDeploy"`
 	Schedule            *string `json:"schedule"`
 	GitRepo             *string `json:"gitRepo"`
 	GitBranch           *string `json:"gitBranch"`

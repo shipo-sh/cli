@@ -49,6 +49,11 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
   shipo set cpu=0.5 memory=1GB          size of each instance (default 1 vCPU, 512 MB)
   shipo set port=5678                   the port the app listens on (default 8080, given as $PORT)
+  shipo set healthcheck=/health         live only once this path answers (empty: removed)
+  shipo set predeploy="npm run migrate" run before each new version goes live (empty: removed)
+                                        all of these can live in a shipo.toml next to the code:
+                                        [deploy] start, pre_deploy, healthcheck, port, replicas,
+                                        cpu, memory, schedule (applied by each build)
   shipo usage [--from 2026-12-01]       what the project used this month
   shipo run                             run a cron service now, outside its schedule
   shipo volume add /data [--size GB]    a disk kept across deploys (list, rm)
@@ -305,6 +310,12 @@ func status() error {
 	if svc.StartCommand != nil {
 		fmt.Printf("start: %s\n", *svc.StartCommand)
 	}
+	if svc.PreDeploy != nil {
+		fmt.Printf("pre-deploy: %s\n", *svc.PreDeploy)
+	}
+	if svc.HealthcheckPath != nil {
+		fmt.Printf("health check: %s\n", *svc.HealthcheckPath)
+	}
 	if svc.GitRepo != nil {
 		dir := ""
 		if svc.RootDir != "" {
@@ -493,6 +504,10 @@ func setCmd(args []string) error {
 			body["startCommand"] = v
 		case k == "schedule":
 			body["schedule"] = v
+		case k == "healthcheck":
+			patch["healthcheckPath"] = v
+		case k == "predeploy" || k == "pre_deploy":
+			patch["preDeploy"] = v
 		case k == "port":
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -512,7 +527,7 @@ func setCmd(args []string) error {
 			}
 			patch["memoryMb"] = mb
 		default:
-			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu or memory", k)
+			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck or predeploy", k)
 		}
 	}
 	c, l, err := linked()
