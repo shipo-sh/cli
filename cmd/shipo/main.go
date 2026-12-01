@@ -20,6 +20,7 @@ import (
 const usage = `shipo — deploy apps and databases on the European cloud made for agents
 
   shipo login --api URL --token TOKEN   save your credentials
+  shipo token                           print your token (to sign in to the console)
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
        [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
@@ -128,6 +129,12 @@ func main() {
 		err = domainCmd(args)
 	case "db":
 		err = dbCmd(args)
+	case "token":
+		c, e := newClient()
+		if e == nil {
+			fmt.Println(c.token)
+		}
+		err = e
 	case "keys", "key":
 		err = keysCmd(args)
 	case "approvals", "approval":

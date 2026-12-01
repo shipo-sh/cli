@@ -229,10 +229,10 @@ func (c *client) doRaw(method, path, contentType string, body []byte, out any) e
 	if resp.StatusCode == 202 {
 		var held struct {
 			Approval *approval `json:"approval"`
-			Message  string    `json:"message"`
+			URL      string    `json:"url"`
 		}
 		if json.Unmarshal(data, &held) == nil && held.Approval != nil && held.Approval.ID != "" {
-			if data, err = c.waitApproval(*held.Approval); err != nil {
+			if data, err = c.waitApproval(*held.Approval, held.URL); err != nil {
 				return err
 			}
 		}
@@ -245,9 +245,12 @@ func (c *client) doRaw(method, path, contentType string, body []byte, out any) e
 
 // waitApproval waits while a person decides on a request this agent key made, and returns what
 // the request answered once approved.
-func (c *client) waitApproval(a approval) ([]byte, error) {
+func (c *client) waitApproval(a approval, link string) ([]byte, error) {
 	fmt.Fprintf(os.Stderr, "✋ %s needs a person's approval (%s).\n", a.Summary, a.ID)
-	fmt.Fprintf(os.Stderr, "   They approve with: shipo approvals approve %s   (or refuse)\n   waiting…\n", a.ID)
+	if link != "" {
+		fmt.Fprintf(os.Stderr, "   They decide at %s\n", link)
+	}
+	fmt.Fprintf(os.Stderr, "   or with: shipo approvals approve %s   (or refuse)\n   waiting…\n", a.ID)
 	deadline := time.Now().Add(24 * time.Hour)
 	for time.Now().Before(deadline) {
 		if err := c.do("GET", "/v1/approvals/"+a.ID+"?wait=60", nil, &a); err != nil {
