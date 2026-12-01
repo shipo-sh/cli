@@ -44,7 +44,7 @@ func notifyCmd(args []string) error {
 	switch args[0] {
 	case "add":
 		fs := flag.NewFlagSet("notify add", flag.ExitOnError)
-		events := fs.String("events", "", "comma-separated: deploy.live, deploy.failed, service.crashed, cron.failed (default: what fails)")
+		events := fs.String("events", "", "comma-separated: deploy.live, deploy.failed, service.crashed, cron.failed, service.scaled (default: what fails)")
 		u, rest := firstArg(args[1:])
 		fs.Parse(rest)
 		if u == "" {
@@ -87,7 +87,7 @@ func notifyCmd(args []string) error {
 }
 
 var eventIcons = map[string]string{
-	"deploy.live": "✓", "deploy.failed": "✗", "service.crashed": "💥", "cron.failed": "⏰", "notify.test": "🔔",
+	"deploy.live": "✓", "deploy.failed": "✗", "service.crashed": "💥", "cron.failed": "⏰", "service.scaled": "↕", "notify.test": "🔔",
 }
 
 func eventsCmd(args []string) error {

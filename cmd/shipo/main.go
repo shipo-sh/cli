@@ -45,7 +45,8 @@ const usage = `shipo — deploy apps and databases, billed in dinars
                                         ${{api.URL}} (internal address), ${{api.PUBLIC_URL}}, ${{api.KEY}}
   shipo redeploy                        restart the live version with the current variables
   shipo rollback [DEPLOYMENT]           go back to the previous (or given) deployment
-  shipo scale N                         run N instances (applied on the next deploy or redeploy)
+  shipo scale N                         run N instances
+  shipo scale 1..5 [--cpu 70] [--rps 50]  as many as the load needs (CPU %, requests/s per instance)
   shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
   shipo set cpu=0.5 memory=1GB          size of each instance (default 1 vCPU, 512 MB)
   shipo set port=5678                   the port the app listens on (default 8080, given as $PORT)
@@ -311,7 +312,7 @@ func status() error {
 	if svc.Kind == "cron" {
 		fmt.Printf("%s/%s  %s\n", l.Project, svc.Slug, svc.where())
 	} else {
-		fmt.Printf("%s/%s  %s  (%d instance%s of %s)\n", l.Project, svc.Slug, svc.where(), svc.Replicas, plural(svc.Replicas), svc.size())
+		fmt.Printf("%s/%s  %s  (%s of %s)\n", l.Project, svc.Slug, svc.where(), svc.instances(), svc.size())
 	}
 	if svc.StartCommand != nil {
 		fmt.Printf("start: %s\n", *svc.StartCommand)
@@ -476,22 +477,44 @@ func rollback(args []string) error {
 	return waitDeployment(c, l, d.ID)
 }
 
+// scale sets a fixed number of instances (shipo scale 3) or a range the load decides in
+// (shipo scale 1..5 [--cpu 70] [--rps 50]). It applies at once.
 func scale(args []string) error {
-	if len(args) != 1 {
-		return errors.New("usage: shipo scale N")
-	}
-	n, err := strconv.Atoi(args[0])
-	if err != nil {
-		return fmt.Errorf("%q is not a number", args[0])
+	fs := flag.NewFlagSet("scale", flag.ExitOnError)
+	cpu := fs.Int("cpu", 0, "autoscale: CPU target, percent of each instance (default 70)")
+	rps := fs.Int("rps", 0, "autoscale: requests per second per instance (web)")
+	fs.Parse(reorder(fs, args))
+	if fs.NArg() != 1 {
+		return errors.New("usage: shipo scale N | shipo scale MIN..MAX [--cpu 70] [--rps 50]")
 	}
 	c, l, err := linked()
 	if err != nil {
 		return err
 	}
-	if err := c.do("PATCH", "/v1/services/"+l.ServiceID, map[string]int{"replicas": n}, nil); err != nil {
+	var body any
+	if lo, hi, ok := strings.Cut(fs.Arg(0), ".."); ok {
+		mn, err1 := strconv.Atoi(lo)
+		mx, err2 := strconv.Atoi(hi)
+		if err1 != nil || err2 != nil {
+			return fmt.Errorf("%q is not a range such as 1..5", fs.Arg(0))
+		}
+		a := map[string]any{"min": mn, "max": mx, "cpu": *cpu}
+		if *rps > 0 {
+			a["rps"] = *rps
+		}
+		body = map[string]any{"autoscale": a}
+	} else {
+		n, err := strconv.Atoi(fs.Arg(0))
+		if err != nil {
+			return fmt.Errorf("%q is not a number", fs.Arg(0))
+		}
+		body = map[string]int{"replicas": n}
+	}
+	var svc service
+	if err := c.do("PATCH", "/v1/services/"+l.ServiceID, body, &svc); err != nil {
 		return err
 	}
-	fmt.Printf("✓ %d instance%s on the next deploy; to apply now: shipo redeploy\n", n, plural(int32(n)))
+	fmt.Printf("✓ %s\n", svc.instances())
 	return nil
 }
 

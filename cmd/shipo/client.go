@@ -45,12 +45,28 @@ type service struct {
 	StartCommand        *string `json:"startCommand"`
 	HealthcheckPath     *string `json:"healthcheckPath"`
 	PreDeploy           *string `json:"preDeploy"`
+	AutoscaleMin        *int32  `json:"autoscaleMin"`
+	AutoscaleMax        *int32  `json:"autoscaleMax"`
+	AutoscaleCPU        int32   `json:"autoscaleCpu"`
+	AutoscaleRPS        *int32  `json:"autoscaleRps"`
 	Schedule            *string `json:"schedule"`
 	GitRepo             *string `json:"gitRepo"`
 	GitBranch           *string `json:"gitBranch"`
 	RootDir             string  `json:"rootDir"`
 	CPUMillis           int32   `json:"cpuMillis"`
 	MemoryMB            int32   `json:"memoryMb"`
+}
+
+// instances says how many run, and the autoscaling range if there is one.
+func (s service) instances() string {
+	n := fmt.Sprintf("%d instance%s", s.Replicas, plural(s.Replicas))
+	if s.AutoscaleMax != nil {
+		n += fmt.Sprintf(", autoscaled %d–%d at %d%% CPU", *s.AutoscaleMin, *s.AutoscaleMax, s.AutoscaleCPU)
+		if s.AutoscaleRPS != nil {
+			n += fmt.Sprintf(" or %d requests/s each", *s.AutoscaleRPS)
+		}
+	}
+	return n
 }
 
 func (s service) size() string {
