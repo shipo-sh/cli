@@ -47,6 +47,7 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo rollback [DEPLOYMENT]           go back to the previous (or given) deployment
   shipo scale N                         run N instances
   shipo scale 1..5 [--cpu 70] [--rps 50]  as many as the load needs (CPU %, requests/s per instance)
+  shipo set sleep=30m | sleep=off       stop after that long without requests; the next request wakes it
   shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
   shipo set cpu=0.5 memory=1GB          size of each instance (default 1 vCPU, 512 MB)
   shipo set port=5678                   the port the app listens on (default 8080, given as $PORT)
@@ -323,6 +324,9 @@ func status() error {
 	if svc.HealthcheckPath != nil {
 		fmt.Printf("health check: %s\n", *svc.HealthcheckPath)
 	}
+	if svc.SleepAfter != nil {
+		fmt.Println(svc.sleep())
+	}
 	if svc.GitRepo != nil {
 		dir := ""
 		if svc.RootDir != "" {
@@ -549,6 +553,16 @@ func setCmd(args []string) error {
 				return fmt.Errorf("cpu is a number of vCPU, e.g. cpu=0.5")
 			}
 			patch["cpu"] = f
+		case k == "sleep":
+			if v == "off" || v == "never" || v == "0" {
+				patch["sleepAfter"] = 0
+				break
+			}
+			d, err := time.ParseDuration(v)
+			if err != nil || d < 5*time.Minute || d%time.Minute != 0 {
+				return fmt.Errorf("sleep is a duration of at least 5m (e.g. sleep=30m, sleep=2h) or off")
+			}
+			patch["sleepAfter"] = int(d.Minutes())
 		case k == "memory":
 			mb, err := parseMemory(v)
 			if err != nil {
@@ -556,7 +570,7 @@ func setCmd(args []string) error {
 			}
 			patch["memoryMb"] = mb
 		default:
-			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck or predeploy", k)
+			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck, predeploy or sleep", k)
 		}
 	}
 	c, l, err := linked()
@@ -575,6 +589,10 @@ func setCmd(args []string) error {
 		fmt.Printf("  start: %s\n", *svc.StartCommand)
 	} else {
 		fmt.Println("  start: the image's own command")
+	}
+	if _, only := patch["sleepAfter"]; only && len(patch) == 1 {
+		fmt.Printf("  %s\n", svc.sleep())
+		return nil
 	}
 	fmt.Println("applied on the next deploy; to apply now: shipo redeploy")
 	return nil

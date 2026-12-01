@@ -36,25 +36,45 @@ type project struct {
 }
 
 type service struct {
-	ID                  string  `json:"id"`
-	Slug                string  `json:"slug"`
-	URL                 string  `json:"url"`
-	Replicas            int32   `json:"replicas"`
-	CurrentDeploymentID *string `json:"currentDeploymentId"`
-	Kind                string  `json:"kind"`
-	StartCommand        *string `json:"startCommand"`
-	HealthcheckPath     *string `json:"healthcheckPath"`
-	PreDeploy           *string `json:"preDeploy"`
-	AutoscaleMin        *int32  `json:"autoscaleMin"`
-	AutoscaleMax        *int32  `json:"autoscaleMax"`
-	AutoscaleCPU        int32   `json:"autoscaleCpu"`
-	AutoscaleRPS        *int32  `json:"autoscaleRps"`
-	Schedule            *string `json:"schedule"`
-	GitRepo             *string `json:"gitRepo"`
-	GitBranch           *string `json:"gitBranch"`
-	RootDir             string  `json:"rootDir"`
-	CPUMillis           int32   `json:"cpuMillis"`
-	MemoryMB            int32   `json:"memoryMb"`
+	ID                  string     `json:"id"`
+	Slug                string     `json:"slug"`
+	URL                 string     `json:"url"`
+	Replicas            int32      `json:"replicas"`
+	CurrentDeploymentID *string    `json:"currentDeploymentId"`
+	Kind                string     `json:"kind"`
+	StartCommand        *string    `json:"startCommand"`
+	HealthcheckPath     *string    `json:"healthcheckPath"`
+	PreDeploy           *string    `json:"preDeploy"`
+	AutoscaleMin        *int32     `json:"autoscaleMin"`
+	AutoscaleMax        *int32     `json:"autoscaleMax"`
+	AutoscaleCPU        int32      `json:"autoscaleCpu"`
+	AutoscaleRPS        *int32     `json:"autoscaleRps"`
+	SleepAfter          *int32     `json:"sleepAfter"`
+	SleepingSince       *time.Time `json:"sleepingSince"`
+	Schedule            *string    `json:"schedule"`
+	GitRepo             *string    `json:"gitRepo"`
+	GitBranch           *string    `json:"gitBranch"`
+	RootDir             string     `json:"rootDir"`
+	CPUMillis           int32      `json:"cpuMillis"`
+	MemoryMB            int32      `json:"memoryMb"`
+}
+
+// sleep says when the service sleeps, and whether it does now.
+func (s service) sleep() string {
+	if s.SleepAfter == nil {
+		return "sleep: never"
+	}
+	m := *s.SleepAfter
+	d := fmt.Sprintf("%dm", m)
+	if m%60 == 0 {
+		d = fmt.Sprintf("%dh", m/60)
+	} else if m > 60 {
+		d = fmt.Sprintf("%dh%dm", m/60, m%60)
+	}
+	if s.SleepingSince != nil {
+		return fmt.Sprintf("sleep: after %s without requests (asleep since %s: the next request wakes it)", d, s.SleepingSince.Local().Format("15:04"))
+	}
+	return fmt.Sprintf("sleep: after %s without requests", d)
 }
 
 // instances says how many run, and the autoscaling range if there is one.

@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -19,5 +20,13 @@ func TestReorder(t *testing.T) {
 	fs.Parse(got)
 	if fs.Arg(0) != "demo" || fs.Lookup("start").Value.String() != "node -e x" {
 		t.Fatalf("project %q start %q", fs.Arg(0), fs.Lookup("start").Value)
+	}
+}
+
+func TestSleepText(t *testing.T) {
+	for m, want := range map[int32]string{30: "after 30m ", 60: "after 1h ", 90: "after 1h30m ", 1440: "after 24h "} {
+		if got := (service{SleepAfter: &m}).sleep(); !strings.Contains(got, want) {
+			t.Errorf("%d: %q", m, got)
+		}
 	}
 }
