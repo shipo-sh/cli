@@ -41,6 +41,9 @@ type service struct {
 	Kind                string  `json:"kind"`
 	StartCommand        *string `json:"startCommand"`
 	Schedule            *string `json:"schedule"`
+	GitRepo             *string `json:"gitRepo"`
+	GitBranch           *string `json:"gitBranch"`
+	RootDir             string  `json:"rootDir"`
 }
 
 // where says where a service runs: its address, or what it is when it has none.
@@ -61,6 +64,9 @@ type deployment struct {
 	SourceOf  *string   `json:"sourceOf"`
 	Error     *string   `json:"error"`
 	CreatedAt time.Time `json:"createdAt"`
+	CommitSHA *string   `json:"commitSha"`
+	CommitMsg *string   `json:"commitMessage"`
+	GitRef    *string   `json:"gitRef"`
 }
 
 func configPath() string {

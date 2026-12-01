@@ -34,6 +34,8 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
   shipo run                             run a cron service now, outside its schedule
   shipo volume add /data [--size GB]    a disk kept across deploys (list, rm)
+  shipo git connect OWNER/REPO          deploy on every push, a preview per pull request
+       [--branch main] [--dir apps/web]  (disconnect to stop)
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
   shipo db list | link | unlink | rm    manage the project's databases
 `
@@ -70,6 +72,8 @@ func main() {
 		err = runNow()
 	case "volume", "volumes":
 		err = volumeCmd(args)
+	case "git":
+		err = gitCmd(args)
 	case "db":
 		err = dbCmd(args)
 	case "help", "-h", "--help":
@@ -258,6 +262,13 @@ func status() error {
 	if svc.StartCommand != nil {
 		fmt.Printf("start: %s\n", *svc.StartCommand)
 	}
+	if svc.GitRepo != nil {
+		dir := ""
+		if svc.RootDir != "" {
+			dir = " (folder " + svc.RootDir + ")"
+		}
+		fmt.Printf("git: github.com/%s, branch %s%s: each push deploys\n", *svc.GitRepo, deref(svc.GitBranch), dir)
+	}
 	fmt.Println()
 	if len(ds) == 0 {
 		fmt.Println("no deployment yet: shipo up")
@@ -271,7 +282,11 @@ func status() error {
 		if svc.CurrentDeploymentID != nil && *svc.CurrentDeploymentID == d.ID {
 			marker = "▶ "
 		}
-		line := fmt.Sprintf("%s%-18s %-10s %-8s %s", marker, d.ID, d.Status, d.Kind, ago(d.CreatedAt))
+		origin := d.Kind
+		if d.CommitSHA != nil {
+			origin = (*d.CommitSHA)[:7] + " " + truncate(deref(d.CommitMsg), 40)
+		}
+		line := fmt.Sprintf("%s%-18s %-10s %-8s %s", marker, d.ID, d.Status, ago(d.CreatedAt), origin)
 		if d.Error != nil && d.Status == "failed" {
 			line += "  " + truncate(*d.Error, 70)
 		}
