@@ -13,3 +13,7 @@ shipo db add postgres          # managed Postgres, DATABASE_URL injected
 ```
 
 `shipo help` lists every command. The CLI only talks to the public Shipo API.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
