@@ -25,6 +25,8 @@ type link struct {
 	Project   string `json:"project"`
 	Service   string `json:"service"`
 	ServiceID string `json:"serviceId"`
+	// Environment is shown only; Project already names the environment's project (shop-staging).
+	Environment string `json:"environment,omitempty"`
 }
 
 type project struct {

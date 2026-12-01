@@ -31,6 +31,11 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo logs --db NAME [--since 1d]     a database's logs
   shipo metrics [--since 6h] [--db NAME]  CPU, memory, network, requests, errors, latency
   shipo ssh [-- CMD…]                   a shell (or a command) in a running instance
+  shipo environment [list]              the project's environments (production, staging…)
+  shipo environment new staging         a copy of production: services, settings, variables,
+       [--from ENV] [--branch staging]   volumes and databases (empty), same versions deployed
+  shipo environment use staging         this folder now deploys to that environment
+  shipo environment rm staging          delete an environment and everything in it
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
   shipo env unset KEY…                  remove variables
@@ -89,6 +94,8 @@ func main() {
 		err = gitCmd(args)
 	case "ssh", "shell":
 		err = sshCmd(args)
+	case "environment", "environments":
+		err = environmentCmd(args)
 	case "metrics":
 		err = metricsCmd(args)
 	case "usage":
