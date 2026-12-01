@@ -30,7 +30,7 @@ func volumeCmd(args []string) error {
 	case "add":
 		fs := flag.NewFlagSet("volume add", flag.ExitOnError)
 		size := fs.Int("size", 1, "size in GB (1 to 50)")
-		fs.Parse(reorder(args[1:]))
+		fs.Parse(reorder(fs, args[1:]))
 		if fs.NArg() != 1 {
 			return errors.New("usage: shipo volume add PATH [--size GB]")
 		}
@@ -57,7 +57,7 @@ func volumeCmd(args []string) error {
 	case "rm", "remove", "delete":
 		fs := flag.NewFlagSet("volume rm", flag.ExitOnError)
 		yes := fs.Bool("yes", false, "confirm: the data is deleted")
-		fs.Parse(reorder(args[1:]))
+		fs.Parse(reorder(fs, args[1:]))
 		if fs.NArg() != 1 {
 			return errors.New("usage: shipo volume rm PATH --yes")
 		}

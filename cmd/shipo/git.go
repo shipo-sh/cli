@@ -43,7 +43,7 @@ func gitConnect(args []string) error {
 	fs := flag.NewFlagSet("git connect", flag.ExitOnError)
 	branch := fs.String("branch", "", "branch to deploy (default: the repository's default branch)")
 	dir := fs.String("dir", "", "the service's folder, in a monorepo")
-	fs.Parse(reorder(args))
+	fs.Parse(reorder(fs, args))
 	if fs.NArg() != 1 {
 		return errors.New(gitUsage)
 	}

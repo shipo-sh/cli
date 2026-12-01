@@ -78,7 +78,7 @@ func dbAdd(args []string) error {
 	instances := fs.Int("instances", 1, "1, or 2-3 for automatic failover")
 	storage := fs.Int("storage", 1, "disk size in GB")
 	envVar := fs.String("var", "", "variable that receives the connection string (default DATABASE_URL, REDIS_URL for redis)")
-	fs.Parse(reorder(args))
+	fs.Parse(reorder(fs, args))
 	engine := fs.Arg(0)
 	if fs.NArg() != 1 || (engine != "postgres" && engine != "mysql" && engine != "redis") {
 		return errors.New("usage: shipo db add postgres|mysql|redis [--name NAME] [--instances N] [--storage GB] [--var VAR]")
@@ -187,7 +187,7 @@ func findDatabase(c *client, l link, name string) (database, error) {
 func dbLinkCmd(args []string) error {
 	fs := flag.NewFlagSet("db link", flag.ExitOnError)
 	envVar := fs.String("var", "DATABASE_URL", "variable that receives the connection string")
-	fs.Parse(reorder(args))
+	fs.Parse(reorder(fs, args))
 	if fs.NArg() != 1 {
 		return errors.New("usage: shipo db link NAME [--var VAR]")
 	}
@@ -224,7 +224,7 @@ func dbUnlink(args []string) error {
 func dbRemove(args []string) error {
 	fs := flag.NewFlagSet("db rm", flag.ExitOnError)
 	yes := fs.Bool("yes", false, "confirm: all data is deleted")
-	fs.Parse(reorder(args))
+	fs.Parse(reorder(fs, args))
 	if fs.NArg() != 1 {
 		return errors.New("usage: shipo db rm NAME --yes")
 	}
@@ -324,7 +324,7 @@ func dbRestore(args []string) error {
 	fs := flag.NewFlagSet("db restore", flag.ExitOnError)
 	to := fs.String("to", "", "point in time, RFC 3339 (default: as late as the backups reach)")
 	name := fs.String("name", "", "name of the new database")
-	fs.Parse(reorder(args))
+	fs.Parse(reorder(fs, args))
 	if fs.NArg() != 1 {
 		return errors.New("usage: shipo db restore NAME [--to TIME] [--name NEW]")
 	}

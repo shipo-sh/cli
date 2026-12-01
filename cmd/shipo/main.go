@@ -54,6 +54,8 @@ const usage = `shipo — deploy apps and databases, billed in dinars
                                         all of these can live in a shipo.toml next to the code:
                                         [deploy] start, pre_deploy, healthcheck, port, replicas,
                                         cpu, memory, schedule (applied by each build)
+  shipo events [-n 50]                  what happened: deploys, crashes, failed cron runs
+  shipo notify add URL [--events …]     send them to Slack, Discord or any webhook (list, test, rm)
   shipo usage [--from 2026-12-01]       what the project used this month
   shipo run                             run a cron service now, outside its schedule
   shipo volume add /data [--size GB]    a disk kept across deploys (list, rm)
@@ -104,6 +106,10 @@ func main() {
 		err = environmentCmd(args)
 	case "service", "services":
 		err = serviceCmd(args)
+	case "notify":
+		err = notifyCmd(args)
+	case "events":
+		err = eventsCmd(args)
 	case "metrics":
 		err = metricsCmd(args)
 	case "usage":
@@ -150,7 +156,7 @@ func initCmd(args []string) error {
 	worker := fs.Bool("worker", false, "a worker: runs continuously, no address")
 	cron := fs.String("cron", "", "a cron job with this schedule, in UTC")
 	start := fs.String("start", "", "start command (default: the image's)")
-	fs.Parse(reorder(args))
+	fs.Parse(reorder(fs, args))
 	if *worker && *cron != "" {
 		return errors.New("--worker and --cron do not go together")
 	}

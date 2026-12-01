@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -217,11 +218,19 @@ func (c *client) stream(path, prefix string) error {
 // ---- small helpers ----
 
 // reorder moves flags before positional arguments, so "init demo --service web" works with package flag.
-func reorder(args []string) []string {
+// reorder moves flags before positional arguments, so they may come in any order
+// (shipo init PROJECT --service web). Boolean flags take no value.
+func reorder(fs *flag.FlagSet, args []string) []string {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
 		if strings.HasPrefix(args[i], "-") {
 			flags = append(flags, args[i])
+			name := strings.TrimLeft(args[i], "-")
+			if f := fs.Lookup(name); f != nil {
+				if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+					continue
+				}
+			}
 			if !strings.Contains(args[i], "=") && i+1 < len(args) {
 				flags = append(flags, args[i+1])
 				i++
