@@ -1,0 +1,290 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+type config struct {
+	API   string `json:"api"`
+	Token string `json:"token"`
+}
+
+// link is .shipo.json: which service this folder deploys to.
+type link struct {
+	Project   string `json:"project"`
+	Service   string `json:"service"`
+	ServiceID string `json:"serviceId"`
+}
+
+type project struct {
+	ID   string `json:"id"`
+	Slug string `json:"slug"`
+}
+
+type service struct {
+	ID                  string  `json:"id"`
+	Slug                string  `json:"slug"`
+	URL                 string  `json:"url"`
+	Replicas            int32   `json:"replicas"`
+	CurrentDeploymentID *string `json:"currentDeploymentId"`
+	Kind                string  `json:"kind"`
+	StartCommand        *string `json:"startCommand"`
+	Schedule            *string `json:"schedule"`
+}
+
+// where says where a service runs: its address, or what it is when it has none.
+func (s service) where() string {
+	switch s.Kind {
+	case "worker":
+		return "worker (no address)"
+	case "cron":
+		return "cron " + deref(s.Schedule) + " (UTC)"
+	}
+	return s.URL
+}
+
+type deployment struct {
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Status    string    `json:"status"`
+	SourceOf  *string   `json:"sourceOf"`
+	Error     *string   `json:"error"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+func configPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = os.Getenv("HOME")
+	}
+	return filepath.Join(dir, "shipo", "config.json")
+}
+
+func saveConfig(c config) error {
+	p := configPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	data, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(p, data, 0o600)
+}
+
+func newClient() (*client, error) {
+	data, err := os.ReadFile(configPath())
+	if err != nil {
+		return nil, errors.New("not logged in: shipo login --api URL --token TOKEN")
+	}
+	var c config
+	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, fmt.Errorf("%s: %w", configPath(), err)
+	}
+	if t := os.Getenv("SHIPO_TOKEN"); t != "" {
+		c.Token = t
+	}
+	return &client{api: c.API, token: c.Token}, nil
+}
+
+func saveLink(l link) error {
+	data, _ := json.MarshalIndent(l, "", "  ")
+	return os.WriteFile(".shipo.json", append(data, '\n'), 0o644)
+}
+
+func linked() (*client, link, error) {
+	c, err := newClient()
+	if err != nil {
+		return nil, link{}, err
+	}
+	data, err := os.ReadFile(".shipo.json")
+	if err != nil {
+		return nil, link{}, errors.New("this folder is not linked: shipo init PROJECT")
+	}
+	var l link
+	if err := json.Unmarshal(data, &l); err != nil {
+		return nil, link{}, fmt.Errorf(".shipo.json: %w", err)
+	}
+	return c, l, nil
+}
+
+type client struct {
+	api, token string
+}
+
+type httpError struct {
+	status int
+	msg    string
+}
+
+func (e httpError) Error() string { return e.msg }
+
+func apiStatus(err error) int {
+	var he httpError
+	if errors.As(err, &he) {
+		return he.status
+	}
+	return 0
+}
+
+func (c *client) do(method, path string, in, out any) error {
+	var body []byte
+	if in != nil {
+		body, _ = json.Marshal(in)
+	}
+	return c.doRaw(method, path, "application/json", body, out)
+}
+
+func (c *client) doRaw(method, path, contentType string, body []byte, out any) error {
+	req, err := http.NewRequest(method, c.api+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if body != nil {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		var e struct{ Error string }
+		json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&e)
+		if e.Error == "" {
+			e.Error = resp.Status
+		}
+		return httpError{resp.StatusCode, e.Error}
+	}
+	if out != nil {
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return nil
+}
+
+// stream prints a streamed text response line by line.
+func (c *client) stream(path, prefix string) error {
+	req, err := http.NewRequest("GET", c.api+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return httpError{resp.StatusCode, resp.Status}
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		fmt.Println(prefix + sc.Text())
+	}
+	return sc.Err()
+}
+
+// ---- small helpers ----
+
+// reorder moves flags before positional arguments, so "init demo --service web" works with package flag.
+func reorder(args []string) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flags = append(flags, args[i])
+			if !strings.Contains(args[i], "=") && i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+		} else {
+			pos = append(pos, args[i])
+		}
+	}
+	return append(flags, pos...)
+}
+
+// slugish mirrors the server's slug rule closely enough to find what it created.
+func slugish(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
+			b.WriteRune(r)
+			dash = false
+		case !dash && b.Len() > 0:
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	out := strings.TrimLeft(b.String(), "-0123456789")
+	if len(out) > 30 {
+		out = out[:30]
+	}
+	return strings.TrimRight(out, "-")
+}
+
+func baseName(p string) string { return filepath.Base(p) }
+
+func humanBytes(n int) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func ago(t time.Time) string {
+	d := time.Since(t).Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	return t.Format("2006-01-02")
+}
+
+func plural(n int32) string {
+	if n > 1 {
+		return "s"
+	}
+	return ""
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

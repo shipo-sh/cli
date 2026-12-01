@@ -1,0 +1,372 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"time"
+)
+
+type database struct {
+	ID        string  `json:"id"`
+	Slug      string  `json:"slug"`
+	Engine    string  `json:"engine"`
+	Instances int32   `json:"instances"`
+	StorageGB int32   `json:"storageGb"`
+	Status    string  `json:"status"`
+	Message   *string `json:"message"`
+}
+
+type dbLink struct {
+	DatabaseID string `json:"databaseId"`
+	Database   string `json:"database"`
+	EnvVar     string `json:"envVar"`
+	Status     string `json:"status"`
+}
+
+const dbUsage = `usage:
+  shipo db add postgres [--name NAME] [--instances 1|2|3] [--storage GB] [--var DATABASE_URL]
+  shipo db add mysql|redis [--name NAME] [--storage GB] [--var …]
+                         MariaDB or Redis (Valkey): one instance on a disk copied on 2 servers
+  shipo db info NAME     host, port, user, password and URL (for apps that want them apart)
+                         create a database and give its URL to this service
+  shipo db list          the project's databases and what this service receives
+  shipo db link NAME [--var VAR]   give an existing database to this service
+  shipo db unlink NAME
+  shipo db rm NAME --yes delete a database and all its data
+  shipo db backups NAME  its backups and the window a restore can target
+  shipo db backup NAME   take a full backup now
+  shipo db restore NAME [--to 2026-12-01T10:30:00Z] [--name NEW]
+                         create a NEW database from NAME's backups (the original is not touched)`
+
+func dbCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New(dbUsage)
+	}
+	switch args[0] {
+	case "add", "create":
+		return dbAdd(args[1:])
+	case "list", "ls":
+		return dbList()
+	case "link":
+		return dbLinkCmd(args[1:])
+	case "unlink":
+		return dbUnlink(args[1:])
+	case "rm", "delete":
+		return dbRemove(args[1:])
+	case "backups":
+		return dbBackups(args[1:])
+	case "info":
+		return dbInfo(args[1:])
+	case "backup":
+		return dbBackupNow(args[1:])
+	case "restore":
+		return dbRestore(args[1:])
+	}
+	return errors.New(dbUsage)
+}
+
+func dbAdd(args []string) error {
+	fs := flag.NewFlagSet("db add", flag.ExitOnError)
+	name := fs.String("name", "", "database name (default: the engine)")
+	instances := fs.Int("instances", 1, "1, or 2-3 for automatic failover")
+	storage := fs.Int("storage", 1, "disk size in GB")
+	envVar := fs.String("var", "", "variable that receives the connection string (default DATABASE_URL, REDIS_URL for redis)")
+	fs.Parse(reorder(args))
+	engine := fs.Arg(0)
+	if fs.NArg() != 1 || (engine != "postgres" && engine != "mysql" && engine != "redis") {
+		return errors.New("usage: shipo db add postgres|mysql|redis [--name NAME] [--instances N] [--storage GB] [--var VAR]")
+	}
+	if *envVar == "" {
+		*envVar = "DATABASE_URL"
+		if engine == "redis" {
+			*envVar = "REDIS_URL"
+		}
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var d database
+	if err := c.do("POST", "/v1/projects/"+l.Project+"/databases",
+		map[string]any{"name": *name, "engine": engine, "instances": *instances, "storageGb": *storage}, &d); err != nil {
+		return err
+	}
+	fmt.Printf("→ creating %s (%s, %d instance%s, %d GB) ", d.Slug, engine, d.Instances, plural(d.Instances), d.StorageGB)
+	if err := waitDatabase(c, d.ID); err != nil {
+		return err
+	}
+	return linkAndRedeploy(c, l, d.ID, d.Slug, *envVar)
+}
+
+func waitDatabase(c *client, id string) error {
+	deadline := time.Now().Add(10 * time.Minute)
+	for time.Now().Before(deadline) {
+		var d database
+		if err := c.do("GET", "/v1/databases/"+id, nil, &d); err != nil {
+			return err
+		}
+		if d.Status == "ready" {
+			fmt.Println("\n✓ database ready")
+			return nil
+		}
+		fmt.Print(".")
+		time.Sleep(3 * time.Second)
+	}
+	return errors.New("the database is still not ready after 10 minutes: see shipo db list")
+}
+
+// linkAndRedeploy links the database to the linked service and, if something is live, redeploys it.
+func linkAndRedeploy(c *client, l link, dbID, dbSlug, envVar string) error {
+	if err := c.do("PUT", "/v1/services/"+l.ServiceID+"/databases/"+dbID, map[string]string{"envVar": envVar}, nil); err != nil {
+		return err
+	}
+	fmt.Printf("✓ %s receives %s as %s\n", l.Service, dbSlug, envVar)
+	var svc service
+	if err := c.do("GET", "/v1/services/"+l.ServiceID, nil, &svc); err != nil {
+		return err
+	}
+	if svc.CurrentDeploymentID == nil {
+		fmt.Println("  it applies on the first deploy: shipo up")
+		return nil
+	}
+	return redeploy()
+}
+
+func dbList() error {
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var dbs []database
+	if err := c.do("GET", "/v1/projects/"+l.Project+"/databases", nil, &dbs); err != nil {
+		return err
+	}
+	var links []dbLink
+	if err := c.do("GET", "/v1/services/"+l.ServiceID+"/databases", nil, &links); err != nil {
+		return err
+	}
+	if len(dbs) == 0 {
+		fmt.Println("no database yet: shipo db add postgres")
+		return nil
+	}
+	for _, d := range dbs {
+		line := fmt.Sprintf("%-16s %-9s %d instance%s  %2d GB  %s", d.Slug, d.Engine, d.Instances, plural(d.Instances), d.StorageGB, d.Status)
+		if d.Message != nil && d.Status != "ready" {
+			line += " (" + *d.Message + ")"
+		}
+		for _, k := range links {
+			if k.DatabaseID == d.ID {
+				line += "  → " + l.Service + " as " + k.EnvVar
+			}
+		}
+		fmt.Println(line)
+	}
+	return nil
+}
+
+func findDatabase(c *client, l link, name string) (database, error) {
+	var dbs []database
+	if err := c.do("GET", "/v1/projects/"+l.Project+"/databases", nil, &dbs); err != nil {
+		return database{}, err
+	}
+	for _, d := range dbs {
+		if d.Slug == slugish(name) || d.ID == name {
+			return d, nil
+		}
+	}
+	return database{}, fmt.Errorf("no database %q in project %s", name, l.Project)
+}
+
+func dbLinkCmd(args []string) error {
+	fs := flag.NewFlagSet("db link", flag.ExitOnError)
+	envVar := fs.String("var", "DATABASE_URL", "variable that receives the connection string")
+	fs.Parse(reorder(args))
+	if fs.NArg() != 1 {
+		return errors.New("usage: shipo db link NAME [--var VAR]")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	d, err := findDatabase(c, l, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	return linkAndRedeploy(c, l, d.ID, d.Slug, *envVar)
+}
+
+func dbUnlink(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: shipo db unlink NAME")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	d, err := findDatabase(c, l, args[0])
+	if err != nil {
+		return err
+	}
+	if err := c.do("DELETE", "/v1/services/"+l.ServiceID+"/databases/"+d.ID, nil, nil); err != nil {
+		return err
+	}
+	fmt.Printf("✓ %s no longer receives %s (on the next deploy; now: shipo redeploy)\n", l.Service, d.Slug)
+	return nil
+}
+
+func dbRemove(args []string) error {
+	fs := flag.NewFlagSet("db rm", flag.ExitOnError)
+	yes := fs.Bool("yes", false, "confirm: all data is deleted")
+	fs.Parse(reorder(args))
+	if fs.NArg() != 1 {
+		return errors.New("usage: shipo db rm NAME --yes")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	d, err := findDatabase(c, l, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	if !*yes {
+		return fmt.Errorf("this deletes %s and all its data, with no backup to restore: run again with --yes", d.Slug)
+	}
+	if err := c.do("DELETE", "/v1/databases/"+d.ID, nil, nil); err != nil {
+		return err
+	}
+	fmt.Printf("✓ %s is being deleted; services that used it lose the variable on their next deploy\n", d.Slug)
+	return nil
+}
+
+type backupStatus struct {
+	Enabled bool `json:"enabled"`
+	Backups []struct {
+		Name      string     `json:"name"`
+		Phase     string     `json:"phase"`
+		StartedAt *time.Time `json:"startedAt"`
+		StoppedAt *time.Time `json:"stoppedAt"`
+		Error     string     `json:"error"`
+	} `json:"backups"`
+	FirstRecoverabilityPoint *time.Time `json:"firstRecoverabilityPoint"`
+	LastSuccessfulBackup     *time.Time `json:"lastSuccessfulBackup"`
+}
+
+func dbBackups(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: shipo db backups NAME")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	d, err := findDatabase(c, l, args[0])
+	if err != nil {
+		return err
+	}
+	var st backupStatus
+	if err := c.do("GET", "/v1/databases/"+d.ID+"/backups", nil, &st); err != nil {
+		return err
+	}
+	if !st.Enabled {
+		fmt.Println("backups are not configured on this platform")
+		return nil
+	}
+	if st.FirstRecoverabilityPoint != nil {
+		fmt.Printf("restorable from %s to now (continuous WAL archiving)\n\n", st.FirstRecoverabilityPoint.Local().Format("2006-01-02 15:04:05"))
+	} else {
+		fmt.Print("no restore point yet: the first backup is still running\n\n")
+	}
+	for _, b := range st.Backups {
+		when := "-"
+		if b.StoppedAt != nil {
+			when = b.StoppedAt.Local().Format("2006-01-02 15:04:05")
+		} else if b.StartedAt != nil {
+			when = "started " + b.StartedAt.Local().Format("15:04:05")
+		}
+		line := fmt.Sprintf("%-34s %-12s %s", b.Name, b.Phase, when)
+		if b.Error != "" {
+			line += "  " + truncate(b.Error, 80)
+		}
+		fmt.Println(line)
+	}
+	return nil
+}
+
+func dbBackupNow(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: shipo db backup NAME")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	d, err := findDatabase(c, l, args[0])
+	if err != nil {
+		return err
+	}
+	var out struct{ Backup string }
+	if err := c.do("POST", "/v1/databases/"+d.ID+"/backups", nil, &out); err != nil {
+		return err
+	}
+	fmt.Printf("✓ backup %s started: shipo db backups %s\n", out.Backup, d.Slug)
+	return nil
+}
+
+func dbRestore(args []string) error {
+	fs := flag.NewFlagSet("db restore", flag.ExitOnError)
+	to := fs.String("to", "", "point in time, RFC 3339 (default: as late as the backups reach)")
+	name := fs.String("name", "", "name of the new database")
+	fs.Parse(reorder(args))
+	if fs.NArg() != 1 {
+		return errors.New("usage: shipo db restore NAME [--to TIME] [--name NEW]")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	from, err := findDatabase(c, l, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"name": *name}
+	if *to != "" {
+		t, err := time.Parse(time.RFC3339, *to)
+		if err != nil {
+			return fmt.Errorf("--to must look like 2026-12-01T10:30:00Z or 2026-12-01T11:30:00+01:00")
+		}
+		body["targetTime"] = t
+	}
+	var d database
+	if err := c.do("POST", "/v1/databases/"+from.ID+"/restore", body, &d); err != nil {
+		return err
+	}
+	fmt.Printf("→ restoring %s into a new database %s ", from.Slug, d.Slug)
+	if err := waitDatabase(c, d.ID); err != nil {
+		return err
+	}
+	fmt.Printf("  %s is untouched. To switch this service to the restored data:\n  shipo db unlink %s && shipo db link %s\n", from.Slug, from.Slug, d.Slug)
+	return nil
+}
+
+func dbInfo(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: shipo db info NAME")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	d, err := findDatabase(c, l, args[0])
+	if err != nil {
+		return err
+	}
+	var cr map[string]string
+	if err := c.do("GET", "/v1/databases/"+d.ID+"/credentials", nil, &cr); err != nil {
+		return err
+	}
+	fmt.Printf("%s (%s)\n  host      %s\n  port      %s\n  user      %s\n  password  %s\n  database  %s\n  url       %s\n  %s\n",
+		d.Slug, d.Engine, cr["host"], cr["port"], cr["username"], cr["password"], cr["dbname"], cr["uri"], cr["note"])
+	return nil
+}

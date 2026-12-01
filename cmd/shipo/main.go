@@ -1,0 +1,438 @@
+// shipo is the Shipo command line.
+//
+//	shipo login --api URL --token TOKEN
+//	shipo init PROJECT [--service NAME]     link this folder to a project and a service
+//	shipo up                                 build and deploy this folder
+//	shipo status | logs [-f] | env [set K=V…|unset K…] | redeploy | rollback [DEPLOYMENT] | scale N
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const usage = `shipo — deploy apps and databases, billed in dinars
+
+  shipo login --api URL --token TOKEN   save your credentials
+  shipo init PROJECT [--service NAME]   link this folder to a project and a service
+       [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
+       [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
+  shipo up                              build and deploy this folder
+  shipo status                          the service and its latest deployments
+  shipo logs [-f] [--tail N]            the app's logs
+  shipo env                             list variables
+  shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
+  shipo env unset KEY…                  remove variables
+  shipo redeploy                        restart the live version with the current variables
+  shipo rollback [DEPLOYMENT]           go back to the previous (or given) deployment
+  shipo scale N                         run N instances (applied on the next deploy or redeploy)
+  shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
+  shipo run                             run a cron service now, outside its schedule
+  shipo volume add /data [--size GB]    a disk kept across deploys (list, rm)
+  shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
+  shipo db list | link | unlink | rm    manage the project's databases
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	var err error
+	switch cmd {
+	case "login":
+		err = login(args)
+	case "init":
+		err = initCmd(args)
+	case "up", "deploy":
+		err = up(args)
+	case "status":
+		err = status()
+	case "logs":
+		err = logs(args)
+	case "env":
+		err = envCmd(args)
+	case "redeploy":
+		err = redeploy()
+	case "rollback":
+		err = rollback(args)
+	case "scale":
+		err = scale(args)
+	case "set":
+		err = setCmd(args)
+	case "run":
+		err = runNow()
+	case "volume", "volumes":
+		err = volumeCmd(args)
+	case "db":
+		err = dbCmd(args)
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", cmd, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗", err)
+		os.Exit(1)
+	}
+}
+
+func login(args []string) error {
+	fs := flag.NewFlagSet("login", flag.ExitOnError)
+	api := fs.String("api", "https://api.shipo.dev", "API address")
+	token := fs.String("token", os.Getenv("SHIPO_TOKEN"), "API token")
+	fs.Parse(args)
+	if *token == "" {
+		return errors.New("a token is required: --token or $SHIPO_TOKEN")
+	}
+	c := &client{api: strings.TrimRight(*api, "/"), token: *token}
+	var me struct{ Email string }
+	if err := c.do("GET", "/v1/me", nil, &me); err != nil {
+		return err
+	}
+	if err := saveConfig(config{API: c.api, Token: c.token}); err != nil {
+		return err
+	}
+	fmt.Printf("✓ logged in as %s on %s\n", me.Email, c.api)
+	return nil
+}
+
+func initCmd(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	serviceName := fs.String("service", "", "service name (default: the folder name)")
+	worker := fs.Bool("worker", false, "a worker: runs continuously, no address")
+	cron := fs.String("cron", "", "a cron job with this schedule, in UTC")
+	start := fs.String("start", "", "start command (default: the image's)")
+	fs.Parse(reorder(args))
+	if *worker && *cron != "" {
+		return errors.New("--worker and --cron do not go together")
+	}
+	body := map[string]any{"kind": "web"}
+	switch {
+	case *worker:
+		body["kind"] = "worker"
+	case *cron != "":
+		body["kind"], body["schedule"] = "cron", *cron
+	}
+	if *start != "" {
+		body["startCommand"] = *start
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: shipo init PROJECT [--service NAME]")
+	}
+	c, err := newClient()
+	if err != nil {
+		return err
+	}
+	if *serviceName == "" {
+		wd, _ := os.Getwd()
+		*serviceName = baseName(wd)
+	}
+
+	var p project
+	err = c.do("POST", "/v1/projects", map[string]string{"name": fs.Arg(0)}, &p)
+	if apiStatus(err) == 409 {
+		// Reuse it if it is ours.
+		err = c.do("GET", "/v1/projects/"+slugish(fs.Arg(0))+"/services", nil, nil)
+		if err == nil {
+			p = project{Slug: slugish(fs.Arg(0))}
+		} else {
+			return fmt.Errorf("the project name %q is taken", fs.Arg(0))
+		}
+	} else if err != nil {
+		return err
+	}
+
+	var svc service
+	body["name"] = *serviceName
+	err = c.do("POST", "/v1/projects/"+p.Slug+"/services", body, &svc)
+	if apiStatus(err) == 409 {
+		var all []service
+		if err := c.do("GET", "/v1/projects/"+p.Slug+"/services", nil, &all); err != nil {
+			return err
+		}
+		for _, s := range all {
+			if s.Slug == slugish(*serviceName) {
+				svc = s
+			}
+		}
+		if svc.ID == "" {
+			return fmt.Errorf("the address of service %q is taken, choose another name with --service", *serviceName)
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := saveLink(link{Project: p.Slug, Service: svc.Slug, ServiceID: svc.ID}); err != nil {
+		return err
+	}
+	fmt.Printf("✓ linked to %s/%s\n  %s\n  next: shipo up\n", p.Slug, svc.Slug, svc.where())
+	return nil
+}
+
+func up(args []string) error {
+	fs := flag.NewFlagSet("up", flag.ExitOnError)
+	detach := fs.Bool("detach", false, "do not wait for the deployment")
+	fs.Parse(args)
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	fmt.Print("→ packing… ")
+	archive, files, err := pack(".")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d files, %s\n", files, humanBytes(len(archive)))
+
+	var d deployment
+	if err := c.doRaw("POST", "/v1/services/"+l.ServiceID+"/deployments", "application/gzip", archive, &d); err != nil {
+		return err
+	}
+	fmt.Printf("→ deployment %s\n", d.ID)
+	if *detach {
+		return nil
+	}
+	fmt.Println("→ building")
+	if err := c.stream("/v1/deployments/"+d.ID+"/logs?follow=1", "  │ "); err != nil {
+		fmt.Fprintln(os.Stderr, "  (build logs interrupted:", err, ")")
+	}
+	return waitDeployment(c, l, d.ID)
+}
+
+// waitDeployment polls until the deployment is live or failed, then shows the outcome.
+func waitDeployment(c *client, l link, id string) error {
+	fmt.Print("→ rolling out ")
+	deadline := time.Now().Add(10 * time.Minute)
+	for time.Now().Before(deadline) {
+		var d deployment
+		if err := c.do("GET", "/v1/deployments/"+id, nil, &d); err != nil {
+			return err
+		}
+		switch d.Status {
+		case "live":
+			var svc service
+			if err := c.do("GET", "/v1/services/"+l.ServiceID, nil, &svc); err != nil {
+				return err
+			}
+			fmt.Printf("\n✓ live: %s\n", svc.where())
+			return nil
+		case "failed", "superseded":
+			fmt.Println()
+			reason := ""
+			if d.Error != nil {
+				reason = *d.Error
+			}
+			return fmt.Errorf("deployment %s %s: %s\n  the previous version is still serving; logs: shipo logs", id, d.Status, reason)
+		}
+		fmt.Print(".")
+		time.Sleep(2 * time.Second)
+	}
+	return errors.New("still not live after 10 minutes: see shipo status")
+}
+
+func status() error {
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var svc service
+	if err := c.do("GET", "/v1/services/"+l.ServiceID, nil, &svc); err != nil {
+		return err
+	}
+	var ds []deployment
+	if err := c.do("GET", "/v1/services/"+l.ServiceID+"/deployments", nil, &ds); err != nil {
+		return err
+	}
+	if svc.Kind == "cron" {
+		fmt.Printf("%s/%s  %s\n", l.Project, svc.Slug, svc.where())
+	} else {
+		fmt.Printf("%s/%s  %s  (%d instance%s)\n", l.Project, svc.Slug, svc.where(), svc.Replicas, plural(svc.Replicas))
+	}
+	if svc.StartCommand != nil {
+		fmt.Printf("start: %s\n", *svc.StartCommand)
+	}
+	fmt.Println()
+	if len(ds) == 0 {
+		fmt.Println("no deployment yet: shipo up")
+		return nil
+	}
+	for i, d := range ds {
+		if i == 8 {
+			break
+		}
+		marker := "  "
+		if svc.CurrentDeploymentID != nil && *svc.CurrentDeploymentID == d.ID {
+			marker = "▶ "
+		}
+		line := fmt.Sprintf("%s%-18s %-10s %-8s %s", marker, d.ID, d.Status, d.Kind, ago(d.CreatedAt))
+		if d.Error != nil && d.Status == "failed" {
+			line += "  " + truncate(*d.Error, 70)
+		}
+		fmt.Println(line)
+	}
+	return nil
+}
+
+func logs(args []string) error {
+	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	follow := fs.Bool("f", false, "follow")
+	tail := fs.Int("tail", 100, "lines per instance")
+	fs.Parse(args)
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	q := "?tail=" + strconv.Itoa(*tail)
+	if *follow {
+		q += "&follow=1"
+	}
+	return c.stream("/v1/services/"+l.ServiceID+"/logs"+q, "")
+}
+
+func envCmd(args []string) error {
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	path := "/v1/services/" + l.ServiceID + "/env"
+	var env map[string]string
+	switch {
+	case len(args) == 0 || args[0] == "list":
+		if err := c.do("GET", path, nil, &env); err != nil {
+			return err
+		}
+	case args[0] == "set" && len(args) > 1:
+		patch := map[string]*string{}
+		for _, kv := range args[1:] {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				return fmt.Errorf("%q is not KEY=VALUE", kv)
+			}
+			patch[k] = &v
+		}
+		if err := c.do("PATCH", path, patch, &env); err != nil {
+			return err
+		}
+		defer fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
+	case args[0] == "unset" && len(args) > 1:
+		patch := map[string]*string{}
+		for _, k := range args[1:] {
+			patch[k] = nil
+		}
+		if err := c.do("PATCH", path, patch, &env); err != nil {
+			return err
+		}
+		defer fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
+	default:
+		return errors.New("usage: shipo env [set KEY=VALUE…|unset KEY…]")
+	}
+	for _, k := range sortedKeys(env) {
+		fmt.Printf("%s=%s\n", k, env[k])
+	}
+	return nil
+}
+
+func redeploy() error {
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var d deployment
+	if err := c.do("POST", "/v1/services/"+l.ServiceID+"/redeploy", nil, &d); err != nil {
+		return err
+	}
+	fmt.Printf("→ deployment %s (same image as %s)\n", d.ID, deref(d.SourceOf))
+	return waitDeployment(c, l, d.ID)
+}
+
+func rollback(args []string) error {
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var body any
+	if len(args) == 1 {
+		body = map[string]string{"deploymentId": args[0]}
+	}
+	var d deployment
+	if err := c.do("POST", "/v1/services/"+l.ServiceID+"/rollback", body, &d); err != nil {
+		return err
+	}
+	fmt.Printf("→ rolling back to %s (deployment %s)\n", deref(d.SourceOf), d.ID)
+	return waitDeployment(c, l, d.ID)
+}
+
+func scale(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: shipo scale N")
+	}
+	n, err := strconv.Atoi(args[0])
+	if err != nil {
+		return fmt.Errorf("%q is not a number", args[0])
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	if err := c.do("PATCH", "/v1/services/"+l.ServiceID, map[string]int{"replicas": n}, nil); err != nil {
+		return err
+	}
+	fmt.Printf("✓ %d instance%s on the next deploy; to apply now: shipo redeploy\n", n, plural(int32(n)))
+	return nil
+}
+
+func setCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New(`usage: shipo set start="CMD" | schedule="0 3 * * *"`)
+	}
+	body := map[string]string{}
+	for _, kv := range args {
+		k, v, ok := strings.Cut(kv, "=")
+		switch {
+		case !ok:
+			return fmt.Errorf("%q is not KEY=VALUE", kv)
+		case k == "start":
+			body["startCommand"] = v
+		case k == "schedule":
+			body["schedule"] = v
+		default:
+			return fmt.Errorf("unknown setting %q: start or schedule", k)
+		}
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var svc service
+	if err := c.do("PATCH", "/v1/services/"+l.ServiceID, body, &svc); err != nil {
+		return err
+	}
+	fmt.Printf("✓ %s/%s  %s\n", l.Project, svc.Slug, svc.where())
+	if svc.StartCommand != nil {
+		fmt.Printf("  start: %s\n", *svc.StartCommand)
+	} else {
+		fmt.Println("  start: the image's own command")
+	}
+	fmt.Println("applied on the next deploy; to apply now: shipo redeploy")
+	return nil
+}
+
+func runNow() error {
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var out struct{ Job string }
+	if err := c.do("POST", "/v1/services/"+l.ServiceID+"/run", nil, &out); err != nil {
+		return err
+	}
+	fmt.Printf("✓ started %s; its output: shipo logs\n", out.Job)
+	return nil
+}
