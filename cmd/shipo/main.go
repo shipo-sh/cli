@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -26,6 +27,9 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments
   shipo logs [-f] [--tail N]            the app's logs
+  shipo logs --since 2h [--grep TEXT]   past logs (14 days), instances gone since included
+  shipo logs --db NAME [--since 1d]     a database's logs
+  shipo metrics [--since 6h] [--db NAME]  CPU, memory, network, requests, errors, latency
   shipo ssh [-- CMD…]                   a shell (or a command) in a running instance
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
@@ -85,6 +89,8 @@ func main() {
 		err = gitCmd(args)
 	case "ssh", "shell":
 		err = sshCmd(args)
+	case "metrics":
+		err = metricsCmd(args)
 	case "usage":
 		err = usageCmd(args)
 	case "domain", "domains":
@@ -325,17 +331,45 @@ func status() error {
 func logs(args []string) error {
 	fs := flag.NewFlagSet("logs", flag.ExitOnError)
 	follow := fs.Bool("f", false, "follow")
-	tail := fs.Int("tail", 100, "lines per instance")
+	tail := fs.Int("tail", 100, "lines per instance (with --since: lines in all)")
+	since := fs.String("since", "", "history: from this long ago (30m, 6h, 7d) or a time, instances gone since included")
+	until := fs.String("until", "", "history: up to this long ago or this time")
+	grep := fs.String("grep", "", "history: only lines containing this text")
+	db := fs.String("db", "", "the logs of this database instead")
 	fs.Parse(args)
 	c, l, err := linked()
 	if err != nil {
 		return err
 	}
-	q := "?tail=" + strconv.Itoa(*tail)
+	q := url.Values{"tail": {strconv.Itoa(*tail)}}
 	if *follow {
-		q += "&follow=1"
+		q.Set("follow", "1")
 	}
-	return c.stream("/v1/services/"+l.ServiceID+"/logs"+q, "")
+	history := *since != "" || *until != "" || *grep != "" || *db != ""
+	if history {
+		if *since == "" {
+			*since = "1h"
+		}
+		if *tail == 100 {
+			q.Set("tail", "1000")
+		}
+		q.Set("since", *since)
+		if *until != "" {
+			q.Set("until", *until)
+		}
+		if *grep != "" {
+			q.Set("grep", *grep)
+		}
+	}
+	path := "/v1/services/" + l.ServiceID + "/logs"
+	if *db != "" {
+		d, err := findDatabase(c, l, *db)
+		if err != nil {
+			return err
+		}
+		path = "/v1/databases/" + d.ID + "/logs"
+	}
+	return c.stream(path+"?"+q.Encode(), "")
 }
 
 func envCmd(args []string) error {
