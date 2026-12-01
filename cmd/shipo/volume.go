@@ -4,7 +4,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
+	"path"
 	"strings"
 	"time"
 )
@@ -18,6 +21,8 @@ shipo volume set VOL [--alert 80] [--auto-grow 20] [--path /data] [--backups dai
 shipo volume backup VOL                        copy it now to Object Storage (kept until deleted, 10 at most)
 shipo volume backups VOL                       its backups
 shipo volume backup-rm VOL BACKUP --yes        delete a backup
+shipo volume files VOL [FOLDER]                its files (read only)
+shipo volume get VOL FILE [-o OUT]             download a file (- prints it)
 shipo volume detach VOL                        unmount it (the data stays, in the project)
 shipo volume attach VOL [--path /data]         mount a detached volume into this service
 shipo volume wipe VOL --yes                    start it empty (the old disk stays 7 days in the trash)
@@ -246,6 +251,81 @@ func volumeCmd(args []string) error {
 		for _, t := range ts {
 			fmt.Printf("%-28s %-20s %3d GB  %s %s, purged %s\n", t.ID, t.Name, t.SizeGB, t.Reason, t.TrashedAt.Local().Format("Jan 2 15:04"),
 				t.PurgedAfter.Local().Format("Jan 2 15:04"))
+		}
+		return nil
+	case "files":
+		fs := flag.NewFlagSet("volume files", flag.ExitOnError)
+		fs.Parse(reorder(fs, args[1:]))
+		if fs.NArg() < 1 || fs.NArg() > 2 {
+			return errors.New("usage: shipo volume files VOL [FOLDER]")
+		}
+		v, err := find(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		var out struct {
+			Path    string `json:"path"`
+			Entries []struct {
+				Name       string    `json:"name"`
+				Type       string    `json:"type"`
+				Size       int64     `json:"size"`
+				ModifiedAt time.Time `json:"modifiedAt"`
+			} `json:"entries"`
+			Truncated bool `json:"truncated"`
+		}
+		if err := c.do("GET", "/v1/volumes/"+v.ID+"/files?path="+url.QueryEscape(fs.Arg(1)), nil, &out); err != nil {
+			return err
+		}
+		for _, e := range out.Entries {
+			name, size := e.Name, humanBytes(int(e.Size))
+			if e.Type == "dir" {
+				name, size = name+"/", ""
+			}
+			fmt.Printf("%10s  %s  %s\n", size, e.ModifiedAt.Local().Format("Jan 2 15:04"), name)
+		}
+		if len(out.Entries) == 0 {
+			fmt.Println("(empty)")
+		}
+		if out.Truncated {
+			fmt.Println("… the first 1000 only")
+		}
+		return nil
+	case "get":
+		fs := flag.NewFlagSet("volume get", flag.ExitOnError)
+		to := fs.String("o", "", "where to write it (default: its name here; - prints it)")
+		fs.Parse(reorder(fs, args[1:]))
+		if fs.NArg() != 2 {
+			return errors.New("usage: shipo volume get VOL FILE [-o OUT]")
+		}
+		v, err := find(fs.Arg(0))
+		if err != nil {
+			return err
+		}
+		dest := *to
+		if dest == "" {
+			dest = path.Base(fs.Arg(1))
+		}
+		var w io.Writer = os.Stdout
+		if dest != "-" {
+			if _, err := os.Stat(dest); err == nil {
+				return fmt.Errorf("%s already exists here: -o another name", dest)
+			}
+			f, err := os.Create(dest)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			w = f
+		}
+		n, err := c.download("/v1/volumes/"+v.ID+"/files/download?path="+url.QueryEscape(fs.Arg(1)), w)
+		if err != nil {
+			if dest != "-" {
+				os.Remove(dest)
+			}
+			return err
+		}
+		if dest != "-" {
+			fmt.Printf("✓ %s (%s)\n", dest, humanBytes(int(n)))
 		}
 		return nil
 	case "backup":
