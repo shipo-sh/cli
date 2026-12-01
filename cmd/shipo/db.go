@@ -237,7 +237,11 @@ func dbRemove(args []string) error {
 		return err
 	}
 	if !*yes {
-		return fmt.Errorf("this deletes %s and all its data, with no backup to restore: run again with --yes", d.Slug)
+		keep := "MySQL and Valkey databases are not backed up: their data is lost"
+		if d.Engine == "postgres" {
+			keep = "a last backup of a Postgres database is taken first and kept"
+		}
+		return fmt.Errorf("this deletes %s and all its data (%s): run again with --yes", d.Slug, keep)
 	}
 	if err := c.do("DELETE", "/v1/databases/"+d.ID, nil, nil); err != nil {
 		return err

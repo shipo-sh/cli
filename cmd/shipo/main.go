@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const usage = `shipo — deploy apps and databases, billed in dinars
+const usage = `shipo — deploy apps and databases on the European cloud made for agents
 
   shipo login --api URL --token TOKEN   save your credentials
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
@@ -66,6 +66,14 @@ const usage = `shipo — deploy apps and databases, billed in dinars
        [--branch main] [--dir apps/web]  (disconnect to stop)
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
   shipo db list | link | unlink | rm    manage the project's databases
+
+Agents (Claude Code, Cursor, Codex…)
+  shipo keys add laptop --agent claude-code   a key for an agent, limited to this project
+       [--project P] [--budget 50] [--days 90]  (give it to the agent as SHIPO_TOKEN)
+  shipo keys [list] | rm NAME           the keys; rm revokes one at once
+  shipo approvals [--all]               what agents asked for and wait on (deleting, domains, restores)
+  shipo approvals approve|refuse ID     decide: approved, it runs now as the agent asked
+  shipo journal [-n 30] [--all]         who did what: you, an agent (which key) or Shipo itself
 `
 
 func main() {
@@ -120,6 +128,12 @@ func main() {
 		err = domainCmd(args)
 	case "db":
 		err = dbCmd(args)
+	case "keys", "key":
+		err = keysCmd(args)
+	case "approvals", "approval":
+		err = approvalsCmd(args)
+	case "journal", "audit":
+		err = journalCmd(args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:

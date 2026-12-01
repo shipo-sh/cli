@@ -222,10 +222,52 @@ func (c *client) doRaw(method, path, contentType string, body []byte, out any) e
 		}
 		return httpError{resp.StatusCode, e.Error}
 	}
-	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == 202 {
+		var held struct {
+			Approval *approval `json:"approval"`
+			Message  string    `json:"message"`
+		}
+		if json.Unmarshal(data, &held) == nil && held.Approval != nil && held.Approval.ID != "" {
+			if data, err = c.waitApproval(*held.Approval); err != nil {
+				return err
+			}
+		}
+	}
+	if out != nil && len(bytes.TrimSpace(data)) > 0 {
+		return json.Unmarshal(data, out)
 	}
 	return nil
+}
+
+// waitApproval waits while a person decides on a request this agent key made, and returns what
+// the request answered once approved.
+func (c *client) waitApproval(a approval) ([]byte, error) {
+	fmt.Fprintf(os.Stderr, "✋ %s needs a person's approval (%s).\n", a.Summary, a.ID)
+	fmt.Fprintf(os.Stderr, "   They approve with: shipo approvals approve %s   (or refuse)\n   waiting…\n", a.ID)
+	deadline := time.Now().Add(24 * time.Hour)
+	for time.Now().Before(deadline) {
+		if err := c.do("GET", "/v1/approvals/"+a.ID+"?wait=60", nil, &a); err != nil {
+			return nil, err
+		}
+		switch a.Status {
+		case "pending":
+			continue
+		case "executed":
+			fmt.Fprintf(os.Stderr, "✓ approved by %s\n", deref(a.DecidedBy))
+			return []byte(deref(a.Result)), nil
+		case "failed":
+			return nil, fmt.Errorf("approved by %s, but it failed: %s", deref(a.DecidedBy), deref(a.Result))
+		case "refused":
+			return nil, fmt.Errorf("refused by %s", deref(a.DecidedBy))
+		default:
+			return nil, fmt.Errorf("the approval %s is %s", a.ID, a.Status)
+		}
+	}
+	return nil, errors.New("no decision after 24 hours")
 }
 
 // stream prints a streamed text response line by line.
