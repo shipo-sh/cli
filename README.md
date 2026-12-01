@@ -6,7 +6,7 @@ workers, cron jobs, databases and buckets from your terminal, hosted in France, 
 ```sh
 curl -fsSL https://shipo.dev/install.sh | sh     # macOS and Linux; or: go install github.com/shipo-sh/cli/cmd/shipo@latest
 
-shipo login --token shp_…      # your token, from https://console.shipo.dev
+shipo login                    # approve in the browser (CI: shipo login --token shp_…)
 shipo init my-project          # link this folder to a project and a service
 shipo up                       # build (Dockerfile or auto-detected) and deploy
 shipo db add postgres          # managed Postgres, DATABASE_URL injected

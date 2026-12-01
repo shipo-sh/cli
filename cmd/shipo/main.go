@@ -19,7 +19,7 @@ import (
 
 const usage = `shipo — deploy apps and databases on the European cloud made for agents
 
-  shipo login --api URL --token TOKEN   save your credentials
+  shipo login                           sign in from the browser (or --token TOKEN, e.g. in CI)
   shipo version                         the version of this CLI
   shipo token                           print your token (to sign in to the console)
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
@@ -166,7 +166,11 @@ func login(args []string) error {
 	token := fs.String("token", os.Getenv("SHIPO_TOKEN"), "API token")
 	fs.Parse(args)
 	if *token == "" {
-		return errors.New("a token is required: --token or $SHIPO_TOKEN")
+		t, err := browserLogin(strings.TrimRight(*api, "/"))
+		if err != nil {
+			return err
+		}
+		*token = t
 	}
 	c := &client{api: strings.TrimRight(*api, "/"), token: *token}
 	var me struct{ Email string }
