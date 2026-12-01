@@ -20,6 +20,7 @@ import (
 const usage = `shipo — deploy apps and databases on the European cloud made for agents
 
   shipo login --api URL --token TOKEN   save your credentials
+  shipo version                         the version of this CLI
   shipo token                           print your token (to sign in to the console)
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
@@ -61,7 +62,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo notify add URL [--events …]     send them to Slack, Discord or any webhook (list, test, rm)
   shipo usage [--from 2026-12-01]       what the project used this month
   shipo run                             run a cron service now, outside its schedule
-  shipo volume add /data [--size GB]    a disk kept across deploys (list, rm)
+  shipo volume add /data [--size GB]    a disk kept across deploys (list, resize, set, detach, attach, wipe, rm, trash, restore)
   shipo domain add www.example.tn       your own domain, with HTTPS (list, rm)
   shipo git connect OWNER/REPO          deploy on every push, a preview per pull request
        [--branch main] [--dir apps/web]  (disconnect to stop)
@@ -77,6 +78,9 @@ Agents (Claude Code, Cursor, Codex…)
   shipo journal [-n 30] [--all]         who did what: you, an agent (which key) or Shipo itself
 `
 
+// version is set at release time (-ldflags "-X main.version=v0.1.0").
+var version = "dev"
+
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Print(usage)
@@ -85,6 +89,9 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	var err error
 	switch cmd {
+	case "version", "--version", "-v":
+		fmt.Println("shipo", version)
+		return
 	case "login":
 		err = login(args)
 	case "init":

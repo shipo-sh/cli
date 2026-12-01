@@ -32,7 +32,7 @@ func serviceCmd(args []string) error {
 			if err := c.do("DELETE", "/v1/services/"+s.ID, nil, nil); err != nil {
 				return err
 			}
-			fmt.Printf("✓ %s is being deleted with its instances, volumes, domains and previews (databases stay)\n", s.Slug)
+			fmt.Printf("✓ %s is being deleted with its instances, domains and previews (databases and volumes stay in the project)\n", s.Slug)
 			if s.ID == l.ServiceID {
 				fmt.Println("  this folder was linked to it: shipo init to link it again")
 			}
