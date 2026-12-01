@@ -26,6 +26,7 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo up                              build and deploy this folder
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments
+  shipo service [list] | rm NAME        the project's services; rm deletes one (databases stay)
   shipo logs [-f] [--tail N]            the app's logs
   shipo logs --since 2h [--grep TEXT]   past logs (14 days), instances gone since included
   shipo logs --db NAME [--since 1d]     a database's logs
@@ -96,6 +97,8 @@ func main() {
 		err = sshCmd(args)
 	case "environment", "environments":
 		err = environmentCmd(args)
+	case "service", "services":
+		err = serviceCmd(args)
 	case "metrics":
 		err = metricsCmd(args)
 	case "usage":
