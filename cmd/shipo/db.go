@@ -29,6 +29,8 @@ const dbUsage = `usage:
   shipo db add mysql|redis [--name NAME] [--storage GB] [--var …]
                          MariaDB or Redis (Valkey): one instance on a disk copied on 2 servers
   shipo db info NAME     host, port, user, password and URL (for apps that want them apart)
+  shipo db shell NAME    psql, mariadb or valkey-cli on the database, nothing to install
+  shipo db connect NAME [PORT]   the database on a local port, for TablePlus, DBeaver, scripts…
                          create a database and give its URL to this service
   shipo db list          the project's databases and what this service receives
   shipo db link NAME [--var VAR]   give an existing database to this service
@@ -58,6 +60,10 @@ func dbCmd(args []string) error {
 		return dbBackups(args[1:])
 	case "info":
 		return dbInfo(args[1:])
+	case "shell", "psql":
+		return dbShell(args[1:])
+	case "connect":
+		return dbConnect(args[1:])
 	case "backup":
 		return dbBackupNow(args[1:])
 	case "restore":

@@ -23,8 +23,10 @@ const usage = `shipo — deploy apps and databases, billed in dinars
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
        [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
   shipo up                              build and deploy this folder
+  shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments
   shipo logs [-f] [--tail N]            the app's logs
+  shipo ssh [-- CMD…]                   a shell (or a command) in a running instance
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
   shipo env unset KEY…                  remove variables
@@ -36,6 +38,7 @@ const usage = `shipo — deploy apps and databases, billed in dinars
   shipo scale N                         run N instances (applied on the next deploy or redeploy)
   shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
   shipo set cpu=0.5 memory=1GB          size of each instance (default 1 vCPU, 512 MB)
+  shipo set port=5678                   the port the app listens on (default 8080, given as $PORT)
   shipo usage [--from 2026-12-01]       what the project used this month
   shipo run                             run a cron service now, outside its schedule
   shipo volume add /data [--size GB]    a disk kept across deploys (list, rm)
@@ -80,6 +83,8 @@ func main() {
 		err = volumeCmd(args)
 	case "git":
 		err = gitCmd(args)
+	case "ssh", "shell":
+		err = sshCmd(args)
 	case "usage":
 		err = usageCmd(args)
 	case "domain", "domains":
@@ -193,10 +198,22 @@ func initCmd(args []string) error {
 func up(args []string) error {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
 	detach := fs.Bool("detach", false, "do not wait for the deployment")
+	image := fs.String("image", "", "deploy this ready-made image instead of the folder (e.g. n8nio/n8n:latest)")
 	fs.Parse(args)
 	c, l, err := linked()
 	if err != nil {
 		return err
+	}
+	if *image != "" {
+		var d deployment
+		if err := c.do("POST", "/v1/services/"+l.ServiceID+"/deployments", map[string]string{"image": *image}, &d); err != nil {
+			return err
+		}
+		fmt.Printf("→ deployment %s of %s\n", d.ID, *image)
+		if *detach {
+			return nil
+		}
+		return waitDeployment(c, l, d.ID)
 	}
 	fmt.Print("→ packing… ")
 	archive, files, err := pack(".")
@@ -432,6 +449,12 @@ func setCmd(args []string) error {
 			body["startCommand"] = v
 		case k == "schedule":
 			body["schedule"] = v
+		case k == "port":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return fmt.Errorf("port is a number, e.g. port=5678")
+			}
+			patch["port"] = n
 		case k == "cpu":
 			f, err := strconv.ParseFloat(v, 64)
 			if err != nil {
@@ -445,7 +468,7 @@ func setCmd(args []string) error {
 			}
 			patch["memoryMb"] = mb
 		default:
-			return fmt.Errorf("unknown setting %q: start, schedule, cpu or memory", k)
+			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu or memory", k)
 		}
 	}
 	c, l, err := linked()
