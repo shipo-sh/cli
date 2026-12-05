@@ -1,0 +1,13 @@
+# Weekly pull requests for Go modules and GitHub Actions; CI (vet, tests, govulncheck) checks each.
+# Go itself: the `go` line of go.mod, raised by hand to the latest patch (govulncheck fails when an
+# older one has a known vulnerability).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: {interval: weekly}
+    groups:
+      minor-and-patch: {update-types: [minor, patch]}
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: weekly}
