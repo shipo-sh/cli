@@ -1,6 +1,6 @@
 ---
 name: shipo
-description: Deploy, run and fix apps and databases on Shipo (shipo.dev). Use when the user wants to put an app online, deploy, add a database, read production logs, roll back, set variables or domains, or debug a failed deploy on Shipo, or when the project has a .shipo.json or shipo.toml.
+description: Deploy, run and fix apps and databases on Shipo (shipo.sh). Use when the user wants to put an app online, deploy, add a database, read production logs, roll back, set variables or domains, or debug a failed deploy on Shipo, or when the project has a .shipo.json or shipo.toml.
 ---
 
 # Shipping with Shipo

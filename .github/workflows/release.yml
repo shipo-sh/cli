@@ -1,5 +1,5 @@
 # A tag v* builds the CLI for macOS, Linux and Windows and publishes it as a GitHub release, which
-# https://shipo.dev/install.sh downloads.
+# https://shipo.sh/install.sh downloads.
 name: release
 on:
   push:

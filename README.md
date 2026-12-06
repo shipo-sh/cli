@@ -1,10 +1,10 @@
 # shipo
 
-The command line of [Shipo](https://shipo.dev), the European cloud made for agents: deploy apps,
+The command line of [Shipo](https://shipo.sh), the European cloud made for agents: deploy apps,
 workers, cron jobs, databases and buckets from your terminal, hosted in France, billed in euros.
 
 ```sh
-curl -fsSL https://shipo.dev/install.sh | sh     # macOS and Linux; or: go install github.com/shipo-sh/cli/cmd/shipo@latest
+curl -fsSL https://shipo.sh/install.sh | sh     # macOS and Linux; or: go install github.com/shipo-sh/cli/cmd/shipo@latest
 
 shipo login                    # approve in the browser (CI: shipo login --token shp_…)
 shipo init my-project          # link this folder to a project and a service
@@ -24,7 +24,7 @@ MIT, see [LICENSE](LICENSE).
 
 ## With Claude Code
 
-Install the Shipo plugin: it adds the MCP server (`https://mcp.shipo.dev`, sign in from the browser) and a
+Install the Shipo plugin: it adds the MCP server (`https://mcp.shipo.sh`, sign in from the browser) and a
 skill that teaches Claude Code to deploy safely.
 
 ```
@@ -32,7 +32,7 @@ skill that teaches Claude Code to deploy safely.
 /plugin install shipo@shipo
 ```
 
-Or only the MCP server: `claude mcp add --transport http shipo https://mcp.shipo.dev`.
+Or only the MCP server: `claude mcp add --transport http shipo https://mcp.shipo.sh`.
 
 Agents act with their own key: deleting, domains and restores wait for your approval
 (`shipo approvals`), secrets are never shown to them, and everything they do is in `shipo journal`.

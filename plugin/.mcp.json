@@ -1,5 +1,5 @@
 {
   "mcpServers": {
-    "shipo": { "type": "http", "url": "https://mcp.shipo.dev" }
+    "shipo": { "type": "http", "url": "https://mcp.shipo.sh" }
   }
 }

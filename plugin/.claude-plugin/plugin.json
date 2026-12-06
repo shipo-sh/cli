@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "description": "Deploy apps and databases on Shipo from Claude Code, with approvals, an action journal and secrets you never see.",
   "author": { "name": "Shipo", "email": "admin@shipo.dev" },
-  "homepage": "https://shipo.dev",
+  "homepage": "https://shipo.sh",
   "license": "MIT"
 }

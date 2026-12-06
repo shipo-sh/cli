@@ -165,7 +165,7 @@ func main() {
 
 func login(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	api := fs.String("api", "https://api.shipo.dev", "API address")
+	api := fs.String("api", "https://api.shipo.sh", "API address")
 	token := fs.String("token", os.Getenv("SHIPO_TOKEN"), "API token")
 	fs.Parse(args)
 	if *token == "" {
