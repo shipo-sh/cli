@@ -59,6 +59,8 @@ func templateCmd(args []string) error {
 	var out struct {
 		URL        string
 		FirstSteps string
+		Private    bool
+		AccessURL  string
 		Deployment string
 		Service    struct{ Slug string }
 		Databases  map[string]string
@@ -71,6 +73,12 @@ func templateCmd(args []string) error {
 		fmt.Printf(", database %s", d)
 	}
 	fmt.Printf("\n  %s (ready in a minute or two: the image and the database start)\n  next: %s\n", out.URL, out.FirstSteps)
+	if out.Private {
+		fmt.Printf("  it is private until you make it public: open it with shipo service open %s (from a folder linked to %s), set it up,\n  then shipo service public %s\n", out.Service.Slug, *project, out.Service.Slug)
+		if out.AccessURL != "" && !stdoutTerminal() {
+			fmt.Println(out.AccessURL) // for a script or an agent: the link opens the app for 24 h
+		}
+	}
 	fmt.Fprintln(os.Stderr, "  follow it: shipo logs -f, in a folder linked to it (shipo init "+*project+" --service "+out.Service.Slug+")")
 	return nil
 }

@@ -51,6 +51,7 @@ type service struct {
 	AutoscaleRPS        *int32     `json:"autoscaleRps"`
 	SleepAfter          *int32     `json:"sleepAfter"`
 	SleepingSince       *time.Time `json:"sleepingSince"`
+	PrivateSince        *time.Time `json:"privateSince"`
 	Schedule            *string    `json:"schedule"`
 	GitRepo             *string    `json:"gitRepo"`
 	GitBranch           *string    `json:"gitBranch"`
@@ -104,6 +105,9 @@ func (s service) where() string {
 		return "worker (no address)"
 	case "cron":
 		return "cron " + deref(s.Schedule) + " (UTC)"
+	}
+	if s.PrivateSince != nil {
+		return s.URL + " (private)"
 	}
 	return s.URL
 }

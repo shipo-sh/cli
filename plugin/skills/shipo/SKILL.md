@@ -35,7 +35,9 @@ European servers. You act with an **agent key**: the user stays in control.
    A GitHub repository: `connect_git` and every push deploys (a preview per pull request).
    A known app (n8n, Uptime Kuma, Vaultwarden, Metabase, Open WebUI, Directus, WordPress): `list_templates` then
    `deploy_template` (or `shipo template deploy n8n --project P`): its database, variables and volume come with it;
-   tell the user its first steps (most make the first visitor the admin: they should open it at once).
+   it starts private (most make the first visitor the admin): give the user its `accessUrl` (or
+   `access_link`, `shipo service open NAME`), never open it yourself, and once they have set it up make it
+   public (`update_service` with `{"private": false}`, or `shipo service public NAME`).
    Any other ready-made image: `deploy_image`.
 3. Settings live best in a `shipo.toml` next to the code, applied by each build:
    ```toml

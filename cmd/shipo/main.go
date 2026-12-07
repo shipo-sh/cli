@@ -31,6 +31,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments
   shipo service [list] | rm NAME        the project's services; rm deletes one (databases stay)
+  shipo service open [NAME]             open a service in the browser (a private one with an access link)
+  shipo service public|private [NAME]   who can open it: anyone, or only your access links
   shipo logs [-f] [--tail N]            the app's logs
   shipo logs --since 2h [--grep TEXT]   past logs (14 days), instances gone since included
   shipo logs --db NAME [--since 1d]     a database's logs
