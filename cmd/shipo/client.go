@@ -137,20 +137,33 @@ func saveConfig(c config) error {
 	return os.WriteFile(p, data, 0o600)
 }
 
+// newClient uses SHIPO_TOKEN (and SHIPO_API) when set, without needing a login: CI and agents
+// run with an agent key and never touch the person's saved token. Otherwise the saved login.
 func newClient() (*client, error) {
+	if t := os.Getenv("SHIPO_TOKEN"); t != "" {
+		api := os.Getenv("SHIPO_API")
+		if api == "" {
+			var c config
+			if data, err := os.ReadFile(configPath()); err == nil && json.Unmarshal(data, &c) == nil && c.API != "" {
+				api = c.API
+			} else {
+				api = defaultAPI
+			}
+		}
+		return &client{api: strings.TrimSuffix(api, "/"), token: t}, nil
+	}
 	data, err := os.ReadFile(configPath())
 	if err != nil {
-		return nil, errors.New("not logged in: shipo login --api URL --token TOKEN")
+		return nil, errors.New("not logged in: shipo login (or set SHIPO_TOKEN to an agent key)")
 	}
 	var c config
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", configPath(), err)
 	}
-	if t := os.Getenv("SHIPO_TOKEN"); t != "" {
-		c.Token = t
-	}
 	return &client{api: c.API, token: c.Token}, nil
 }
+
+const defaultAPI = "https://api.shipo.sh"
 
 func saveLink(l link) error {
 	data, _ := json.MarshalIndent(l, "", "  ")

@@ -3,7 +3,7 @@
   "description": "Shipo for Claude Code: deploy to the European cloud made for agents.",
   "owner": {
     "name": "Shipo",
-    "email": "admin@shipo.dev"
+    "email": "bonjour@shipo.sh"
   },
   "plugins": [
     {

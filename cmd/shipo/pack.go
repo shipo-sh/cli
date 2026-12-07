@@ -5,71 +5,184 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
-// Never uploaded: VCS data, dependencies the build reinstalls, local secrets, Shipo's own link.
-var alwaysIgnored = []string{".git", ".hg", ".svn", "node_modules", ".venv", "__pycache__", ".DS_Store", ".env", ".env.*", ".shipo.json"}
+// Never uploaded: VCS data, dependencies the build reinstalls, local secrets, Shipo's own link,
+// and the usual homes of credentials (an agent may run shipo up from the wrong folder).
+var alwaysIgnored = []string{".git", ".hg", ".svn", "node_modules", ".venv", "__pycache__", ".DS_Store", ".env", ".env.*",
+	".shipo.json", ".envrc", ".ssh/", ".aws/", ".gnupg/", ".kube/", ".docker/", ".npmrc", ".pypirc", ".netrc",
+	"id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.p12", "*.pfx", ".secrets/"}
 
-type ignorer struct{ patterns []string }
+// A file holding a private key is left out whatever its name (.pem, .key, anything up to 64 KB).
+var privateKey = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----`)
 
-// loadIgnore reads .gitignore and .shipoignore. It understands the common forms:
-// names and globs (matched against every path segment), rooted paths (/dist), and directories (build/).
-// Negations (!pattern) are not supported and are skipped.
+// maxSource is the server's limit on a source archive.
+const maxSource = 50 << 20
+
+type rule struct {
+	base    string // the folder of the ignore file ("" for the root), slash separated
+	re      *regexp.Regexp
+	negate  bool
+	dirOnly bool
+}
+
+type ignorer struct{ rules []rule }
+
+// loadIgnore reads the root's ignore files (.gitignore, .shipoignore). Folders' own .gitignore files
+// are read as the walk enters them (ignorer.enter).
 func loadIgnore(root string) ignorer {
-	ig := ignorer{patterns: append([]string{}, alwaysIgnored...)}
+	ig := ignorer{}
+	for _, p := range alwaysIgnored {
+		ig.add("", p)
+	}
+	ig.enter(root, "")
+	return ig
+}
+
+// enter adds the ignore files of dir (rel: its path from the root, "" for the root).
+func (ig *ignorer) enter(dir, rel string) {
 	for _, name := range []string{".gitignore", ".shipoignore"} {
-		f, err := os.Open(filepath.Join(root, name))
+		if rel != "" && name == ".shipoignore" {
+			continue
+		}
+		f, err := os.Open(filepath.Join(dir, name))
 		if err != nil {
 			continue
 		}
 		sc := bufio.NewScanner(f)
 		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
-				continue
-			}
-			ig.patterns = append(ig.patterns, line)
+			ig.add(rel, sc.Text())
 		}
 		f.Close()
 	}
-	return ig
 }
 
-func (ig ignorer) match(rel string, isDir bool) bool {
-	segments := strings.Split(rel, "/")
-	for _, p := range ig.patterns {
-		dirOnly := strings.HasSuffix(p, "/")
-		p = strings.TrimSuffix(p, "/")
-		if dirOnly && !isDir {
-			continue
-		}
-		if strings.HasPrefix(p, "/") || strings.Contains(p, "/") {
-			if ok, _ := path.Match(strings.TrimPrefix(p, "/"), rel); ok {
-				return true
+// add reads one line of an ignore file, with git's rules: "!" re-includes, a trailing "/" means a
+// folder, a "/" elsewhere anchors to the file's folder, "**" spans folders.
+func (ig *ignorer) add(base, line string) {
+	line = strings.TrimRight(line, " \t\r")
+	if line == "" || strings.HasPrefix(line, "#") {
+		return
+	}
+	r := rule{base: base}
+	if strings.HasPrefix(line, "!") {
+		r.negate, line = true, line[1:]
+	}
+	line = strings.TrimPrefix(line, `\`)
+	if strings.HasSuffix(line, "/") {
+		r.dirOnly, line = true, strings.TrimSuffix(line, "/")
+	}
+	anchored := strings.Contains(line, "/")
+	line = strings.TrimPrefix(line, "/")
+	if line == "" {
+		return
+	}
+	expr := globRegexp(line)
+	if !anchored {
+		expr = "(?:.*/)?" + expr
+	}
+	re, err := regexp.Compile("^" + expr + "$")
+	if err != nil {
+		return
+	}
+	r.re = re
+	ig.rules = append(ig.rules, r)
+}
+
+// globRegexp turns a gitignore glob into a regular expression over a slash-separated path.
+func globRegexp(g string) string {
+	var b strings.Builder
+	for i := 0; i < len(g); i++ {
+		c := g[i]
+		switch {
+		case strings.HasPrefix(g[i:], "**/"):
+			b.WriteString("(?:.*/)?")
+			i += 2
+		case strings.HasPrefix(g[i:], "/**") && i+3 == len(g):
+			b.WriteString("/.*")
+			i += 2
+		case strings.HasPrefix(g[i:], "**"):
+			b.WriteString(".*")
+			i++
+		case c == '*':
+			b.WriteString("[^/]*")
+		case c == '?':
+			b.WriteString("[^/]")
+		case c == '[':
+			if j := strings.IndexByte(g[i+1:], ']'); j >= 0 {
+				class := g[i+1 : i+1+j]
+				if strings.HasPrefix(class, "!") {
+					class = "^" + class[1:]
+				}
+				b.WriteString("[" + strings.ReplaceAll(class, `\`, `\\`) + "]")
+				i += j + 1
+			} else {
+				b.WriteString(`\[`)
 			}
-			continue
-		}
-		if ok, _ := path.Match(p, segments[len(segments)-1]); ok {
-			return true
+		case c == '\\' && i+1 < len(g):
+			i++
+			b.WriteString(regexp.QuoteMeta(string(g[i])))
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
 		}
 	}
-	return false
+	return b.String()
 }
 
-// pack makes a tar.gz of root, without ignored files and without symlinks pointing outside it.
-func pack(root string) ([]byte, int, error) {
+// match says whether rel (slash separated, from the root) is ignored: the last rule that matches
+// decides, as in git.
+func (ig ignorer) match(rel string, isDir bool) bool {
+	ignored := false
+	for _, r := range ig.rules {
+		if r.dirOnly && !isDir {
+			continue
+		}
+		p := rel
+		if r.base != "" {
+			if !strings.HasPrefix(rel, r.base+"/") {
+				continue
+			}
+			p = strings.TrimPrefix(rel, r.base+"/")
+		}
+		if r.re.MatchString(p) {
+			ignored = !r.negate
+		}
+	}
+	return ignored
+}
+
+// packed is what pack put in the archive and what it left out on its own.
+type packed struct {
+	archive []byte
+	files   int
+	keys    []string // files left out because they hold a private key
+}
+
+// pack makes a tar.gz of root, without ignored files, private keys and symlinks.
+func pack(root string) (packed, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return packed{}, err
+	}
+	if home, err := os.UserHomeDir(); err == nil && abs == filepath.Clean(home) || abs == filepath.VolumeName(abs)+string(filepath.Separator) {
+		return packed{}, fmt.Errorf("%s is your home folder or the disk's root: run shipo up in the app's folder", abs)
+	}
 	ig := loadIgnore(root)
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	files := 0
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	var out packed
+	var read int64
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -89,7 +202,7 @@ func pack(root string) ([]byte, int, error) {
 			return err
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			return nil
+			return nil // WalkDir does not follow them; they could point anywhere on this computer
 		}
 		hdr, err := tar.FileInfoHeader(info, "")
 		if err != nil {
@@ -98,32 +211,65 @@ func pack(root string) ([]byte, int, error) {
 		hdr.Name = rel
 		hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = 0, 0, "", ""
 		if d.IsDir() {
+			ig.enter(p, rel)
 			hdr.Name += "/"
 			return tw.WriteHeader(hdr)
 		}
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		f, err := os.Open(p)
+		data, err := os.ReadFile(p)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		files++
-		_, err = io.Copy(tw, f)
+		if len(data) <= 64<<10 && privateKey.Match(data) {
+			out.keys = append(out.keys, rel)
+			return nil
+		}
+		if read += int64(len(data)); read > 4*maxSource {
+			return errors.New("this folder holds more than 200 MB to send: add what the build does not need to .shipoignore")
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		out.files++
+		_, err = tw.Write(data)
 		return err
 	})
 	if err != nil {
-		return nil, 0, err
+		return packed{}, err
 	}
 	if err := tw.Close(); err != nil {
-		return nil, 0, err
+		return packed{}, err
 	}
 	if err := gz.Close(); err != nil {
-		return nil, 0, err
+		return packed{}, err
 	}
-	return buf.Bytes(), files, nil
+	if buf.Len() > maxSource {
+		return packed{}, fmt.Errorf("the archive is %s, over the 50 MB Shipo takes: add what the build does not need to .shipoignore", humanBytes(buf.Len()))
+	}
+	out.archive = buf.Bytes()
+	return out, nil
+}
+
+// packedNames lists an archive's files (shipo up --dry-run).
+func packedNames(archive []byte) ([]string, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(gz)
+	var names []string
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return names, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag == tar.TypeReg {
+			names = append(names, path.Clean(h.Name))
+		}
+	}
 }

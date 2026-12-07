@@ -154,6 +154,11 @@ func approvalsCmd(args []string) error {
 		return nil
 	}
 	if (args[0] == "approve" || args[0] == "refuse") && len(args) == 2 {
+		// An approval is a person's decision: not from a script or an agent (which could approve
+		// its own held request with the person's login).
+		if args[0] == "approve" && (!isTerminal() || os.Getenv("SHIPO_TOKEN") != "") {
+			return errors.New("approve in your own terminal or in the console: an approval cannot come from a script or an agent")
+		}
 		var a approval
 		if err := c.do("POST", "/v1/approvals/"+args[1]+"/"+args[0], nil, &a); err != nil {
 			return err

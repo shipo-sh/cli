@@ -20,11 +20,17 @@ European servers. You act with an **agent key**: the user stays in control.
   (internal address), `${{<service>.PUBLIC_URL}}`. If a value only the user knows is needed, ask them to run
   `shipo env set KEY=…` themselves.
 - Everything you do is written in the project's journal under your key's name.
+- Use the MCP tools, or the CLI with `SHIPO_TOKEN` set to an agent key (the user creates one with
+  `shipo keys create`). Never run `shipo token`, `shipo login` or `shipo approvals approve`: they are the
+  person's, and the CLI refuses them outside a person's terminal. Without `SHIPO_TOKEN` the CLI acts with the
+  user's own login, where nothing waits for approval: then ask before any deletion.
+- Before a first `shipo up`, check what would be sent with `shipo up --dry-run` (keys and `.env` files are left
+  out; never run it from the home folder).
 
 ## Deploying
 
 1. Find or create the project: `list_projects`, then `status`. Name things `project/service`.
-2. Local code: in the project folder, run the CLI (it reads `SHIPO_TOKEN` or the user's login):
+2. Local code: in the project folder, run the CLI (with `SHIPO_TOKEN` set to your agent key):
    `shipo init <project> --service <name>` once, then `shipo up`. It builds with or without a Dockerfile.
    A GitHub repository: `connect_git` and every push deploys (a preview per pull request).
    A ready-made image: `deploy_image`.

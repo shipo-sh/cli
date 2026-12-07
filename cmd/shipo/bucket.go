@@ -396,10 +396,17 @@ func (b *bucketCLI) download(ref, local string, rec bool) error {
 		}
 		for _, o := range out.Objects {
 			rel := strings.TrimPrefix(o.Key, key)
-			if rel == "" || strings.Contains("/"+rel+"/", "/../") {
+			// Object names are anyone's (an app's visitors upload them): only a plain path under
+			// local, never "..", a drive or a backslash, and never over an existing file.
+			if rel == "" || strings.ContainsAny(rel, `\:`) || !filepath.IsLocal(filepath.FromSlash(rel)) {
+				fmt.Fprintf(os.Stderr, "  skipped %q: not a plain path\n", o.Key)
 				continue
 			}
 			dst := filepath.Join(local, filepath.FromSlash(rel))
+			if _, err := os.Lstat(dst); err == nil {
+				fmt.Fprintf(os.Stderr, "  kept %s: it exists here (remove it to download it again)\n", dst)
+				continue
+			}
 			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 				return err
 			}

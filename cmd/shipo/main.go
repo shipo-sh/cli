@@ -25,7 +25,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
        [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
-  shipo up                              build and deploy this folder
+  shipo up [--dry-run]                  build and deploy this folder (--dry-run: list what would be sent)
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments
   shipo service [list] | rm NAME        the project's services; rm deletes one (databases stay)
@@ -38,7 +38,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo environment new staging         a copy of production: services, settings, variables,
        [--from ENV] [--branch staging]   volumes and databases (empty), same versions deployed
   shipo environment use staging         this folder now deploys to that environment
-  shipo environment rm staging          delete an environment and everything in it
+  shipo environment rm staging --yes    delete an environment and everything in it
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
   shipo env unset KEY…                  remove variables
@@ -140,7 +140,12 @@ func main() {
 	case "db":
 		err = dbCmd(args)
 	case "token":
+		// The token acts as the person (it approves, makes keys): printed only to a terminal, never
+		// into an agent's transcript or a pipe.
 		c, e := newClient()
+		if e == nil && !stdoutTerminal() {
+			e = errors.New("shipo token prints only to a terminal: run it yourself (an agent uses SHIPO_TOKEN with an agent key)")
+		}
 		if e == nil {
 			fmt.Println(c.token)
 		}
@@ -165,8 +170,8 @@ func main() {
 
 func login(args []string) error {
 	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	api := fs.String("api", "https://api.shipo.sh", "API address")
-	token := fs.String("token", os.Getenv("SHIPO_TOKEN"), "API token")
+	api := fs.String("api", defaultAPI, "API address")
+	token := fs.String("token", "", "API token (SHIPO_TOKEN is used as is, never saved)")
 	fs.Parse(args)
 	if *token == "" {
 		t, err := browserLogin(strings.TrimRight(*api, "/"))
@@ -263,7 +268,26 @@ func up(args []string) error {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
 	detach := fs.Bool("detach", false, "do not wait for the deployment")
 	image := fs.String("image", "", "deploy this ready-made image instead of the folder (e.g. n8nio/n8n:latest)")
+	dryRun := fs.Bool("dry-run", false, "list the files that would be sent, send nothing")
 	fs.Parse(args)
+	if *dryRun {
+		p, err := pack(".")
+		if err != nil {
+			return err
+		}
+		names, err := packedNames(p.archive)
+		if err != nil {
+			return err
+		}
+		for _, n := range names {
+			fmt.Println(n)
+		}
+		for _, k := range p.keys {
+			fmt.Println("(left out, holds a private key)", k)
+		}
+		fmt.Printf("%d files, %s: nothing sent\n", p.files, humanBytes(len(p.archive)))
+		return nil
+	}
 	c, l, err := linked()
 	if err != nil {
 		return err
@@ -280,11 +304,15 @@ func up(args []string) error {
 		return waitDeployment(c, l, d.ID)
 	}
 	fmt.Print("→ packing… ")
-	archive, files, err := pack(".")
+	p, err := pack(".")
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%d files, %s\n", files, humanBytes(len(archive)))
+	archive := p.archive
+	fmt.Printf("%d files, %s (shipo up --dry-run lists them)\n", p.files, humanBytes(len(archive)))
+	for _, k := range p.keys {
+		fmt.Printf("  left out %s: it holds a private key (give it as a variable: shipo env set)\n", k)
+	}
 
 	var d deployment
 	if err := c.doRaw("POST", "/v1/services/"+l.ServiceID+"/deployments", "application/gzip", archive, &d); err != nil {
@@ -384,7 +412,7 @@ func status() error {
 		}
 		origin := d.Kind
 		if d.CommitSHA != nil {
-			origin = (*d.CommitSHA)[:7] + " " + truncate(deref(d.CommitMsg), 40)
+			origin = shortSHA(d.CommitSHA) + " " + truncate(deref(d.CommitMsg), 40)
 		}
 		line := fmt.Sprintf("%s%-18s %-10s %-8s %s", marker, d.ID, d.Status, ago(d.CreatedAt), origin)
 		if d.Error != nil && d.Status == "failed" {

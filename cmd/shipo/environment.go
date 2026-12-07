@@ -98,8 +98,8 @@ func environmentCmd(args []string) error {
 		}
 		return fmt.Errorf("no environment %s (shipo environment list)", args[1])
 	case "rm", "delete":
-		if len(args) != 2 {
-			return errors.New("usage: shipo environment rm NAME")
+		if len(args) != 3 || args[2] != "--yes" {
+			return errors.New("usage: shipo environment rm NAME --yes (deletes its services, databases and volumes)")
 		}
 		if args[1] == current {
 			return fmt.Errorf("this folder uses %s: shipo environment use production first", current)

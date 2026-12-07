@@ -24,7 +24,10 @@ func serviceCmd(args []string) error {
 		}
 		return nil
 	}
-	if (args[0] == "rm" || args[0] == "delete") && len(args) == 2 {
+	if (args[0] == "rm" || args[0] == "delete") && (len(args) != 3 || args[2] != "--yes") {
+		return errors.New("usage: shipo service rm NAME --yes (deletes its instances, domains and previews)")
+	}
+	if (args[0] == "rm" || args[0] == "delete") && len(args) == 3 {
 		for _, s := range svcs {
 			if s.Slug != args[1] {
 				continue
@@ -40,5 +43,5 @@ func serviceCmd(args []string) error {
 		}
 		return fmt.Errorf("no service %s in %s (shipo service list)", args[1], l.Project)
 	}
-	return errors.New("usage: shipo service [list] | shipo service rm NAME")
+	return errors.New("usage: shipo service [list] | shipo service rm NAME --yes")
 }

@@ -78,7 +78,7 @@ func gitConnect(args []string) error {
 		return err
 	}
 	fmt.Printf("✓ %s/%s follows github.com/%s (branch %s)\n", l.Project, l.Service, out.Repo, out.Branch)
-	fmt.Printf("→ deploying %s %s\n", (*out.Deployment.CommitSHA)[:7], deref(out.Deployment.CommitMsg))
+	fmt.Printf("→ deploying %s %s\n", shortSHA(out.Deployment.CommitSHA), deref(out.Deployment.CommitMsg))
 	return waitDeployment(c, l, out.Deployment.ID)
 }
 
@@ -148,4 +148,12 @@ func openBrowser(u string) {
 	case "linux":
 		exec.Command("xdg-open", u).Start()
 	}
+}
+
+// shortSHA is a commit's first 7 characters ("" when there is none).
+func shortSHA(sha *string) string {
+	if sha == nil {
+		return ""
+	}
+	return (*sha)[:min(7, len(*sha))]
 }

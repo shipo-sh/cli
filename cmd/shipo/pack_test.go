@@ -1,9 +1,19 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
 
 func TestIgnore(t *testing.T) {
-	ig := ignorer{patterns: append(append([]string{}, alwaysIgnored...), "/dist", "*.log", "build/", "docs/*.pdf")}
+	ig := ignorer{}
+	for _, p := range append(append([]string{}, alwaysIgnored...), "/dist", "*.log", "build/", "docs/*.pdf",
+		"**/service-account.json", "secrets/**", "!keep.log", "logs/") {
+		ig.add("", p)
+	}
+	ig.add("packages/web", "local.json")
 	cases := []struct {
 		rel    string
 		dir    bool
@@ -16,15 +26,67 @@ func TestIgnore(t *testing.T) {
 		{"dist", true, true},
 		{"src/dist", true, false},
 		{"app.log", false, true},
+		{"keep.log", false, false}, // re-included by "!keep.log"
 		{"build", true, true},
 		{"build", false, false},
 		{"docs/guide.pdf", false, true},
+		{"docs/a/guide.pdf", false, false},
+		{"service-account.json", false, true},
+		{"a/b/service-account.json", false, true},
+		{"secrets/x/y.txt", false, true},
+		{"packages/web/local.json", false, true}, // a folder's own .gitignore
+		{"local.json", false, false},
+		{"id_ed25519", false, true},
+		{".ssh", true, true},
 		{"src/index.js", false, false},
 		{"package.json", false, false},
 	}
 	for _, c := range cases {
 		if got := ig.match(c.rel, c.dir); got != c.ignore {
 			t.Errorf("match(%q, dir=%v) = %v, want %v", c.rel, c.dir, got, c.ignore)
+		}
+	}
+}
+
+// pack leaves out private keys whatever their name, follows folders' .gitignore files and refuses
+// the home folder.
+func TestPack(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		p := filepath.Join(dir, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("index.js", "console.log(1)")
+	write("certs/server.pem", "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n")
+	write("certs/ca.pem", "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n")
+	write("web/.gitignore", "cache/\n")
+	write("web/cache/x.bin", "x")
+	write("web/app.js", "x")
+	os.Symlink("/etc/hosts", filepath.Join(dir, "hosts"))
+	p, err := pack(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, _ := packedNames(p.archive)
+	for _, want := range []string{"index.js", "certs/ca.pem", "web/app.js", "web/.gitignore"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("%s missing from %v", want, names)
+		}
+	}
+	for _, not := range []string{"certs/server.pem", "web/cache/x.bin", "hosts"} {
+		if slices.Contains(names, not) {
+			t.Errorf("%s was packed", not)
+		}
+	}
+	if !slices.Equal(p.keys, []string{"certs/server.pem"}) {
+		t.Errorf("keys left out: %v", p.keys)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if _, err := pack(home); err == nil {
+			t.Error("packed the home folder")
 		}
 	}
 }
