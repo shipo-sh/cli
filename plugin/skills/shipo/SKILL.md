@@ -33,7 +33,10 @@ European servers. You act with an **agent key**: the user stays in control.
 2. Local code: in the project folder, run the CLI (with `SHIPO_TOKEN` set to your agent key):
    `shipo init <project> --service <name>` once, then `shipo up`. It builds with or without a Dockerfile.
    A GitHub repository: `connect_git` and every push deploys (a preview per pull request).
-   A ready-made image: `deploy_image`.
+   A known app (n8n, Uptime Kuma, Vaultwarden, Metabase, Open WebUI, Directus, WordPress): `list_templates` then
+   `deploy_template` (or `shipo template deploy n8n --project P`): its database, variables and volume come with it;
+   tell the user its first steps (most make the first visitor the admin: they should open it at once).
+   Any other ready-made image: `deploy_image`.
 3. Settings live best in a `shipo.toml` next to the code, applied by each build:
    ```toml
    [deploy]

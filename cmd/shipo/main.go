@@ -25,6 +25,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
        [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
+  shipo template list                   ready-made apps (n8n, Metabase, WordPress…)
+  shipo template deploy n8n --project P deploy one, with its database and volume
   shipo up [--dry-run]                  build and deploy this folder (--dry-run: list what would be sent)
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments
@@ -127,6 +129,8 @@ func main() {
 		err = environmentCmd(args)
 	case "service", "services":
 		err = serviceCmd(args)
+	case "template", "templates":
+		err = templateCmd(args)
 	case "notify":
 		err = notifyCmd(args)
 	case "events":
