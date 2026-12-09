@@ -74,6 +74,15 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
   shipo db list | link | unlink | rm    manage the project's databases
 
+Teams (a workspace is an account: yours, or one you were invited to)
+  shipo workspaces                      the workspaces you belong to, and your role
+  shipo workspace use OWNER-EMAIL | me  where the next commands act (or --workspace X on any command)
+  shipo members                         the members of the workspace, and pending invitations
+  shipo members invite EMAIL [--admin]  invite someone (they accept with shipo invitations accept)
+  shipo members role EMAIL admin|member change a role (admins invite, remove and delete projects)
+  shipo members rm EMAIL                remove a member (or cancel their invitation)
+  shipo invitations [accept|decline ID] invitations you received
+
 Agents (Claude Code, Cursor, Codex…)
   shipo keys add laptop --agent claude-code   a key for an agent, limited to this project
        [--project P] [--budget 50] [--days 90]  (give it to the agent as SHIPO_TOKEN)
@@ -91,7 +100,24 @@ func main() {
 		fmt.Print(usage)
 		os.Exit(2)
 	}
-	cmd, args := os.Args[1], os.Args[2:]
+	// --workspace OWNER-EMAIL|ID, anywhere: the workspace this command acts in.
+	all := os.Args[1:]
+	for i := 0; i < len(all); i++ {
+		if v, ok := strings.CutPrefix(all[i], "--workspace="); ok {
+			workspaceFlag, all = v, append(all[:i:i], all[i+1:]...)
+			i--
+		} else if all[i] == "--workspace" && i+1 < len(all) {
+			workspaceFlag, all = all[i+1], append(all[:i:i], all[i+2:]...)
+			i--
+		} else if all[i] == "--" {
+			break
+		}
+	}
+	if len(all) == 0 {
+		fmt.Print(usage)
+		os.Exit(2)
+	}
+	cmd, args := all[0], all[1:]
 	var err error
 	switch cmd {
 	case "version", "--version", "-v":
@@ -125,6 +151,14 @@ func main() {
 		err = bucketCmd(args)
 	case "git":
 		err = gitCmd(args)
+	case "workspaces":
+		err = listWorkspaces()
+	case "workspace":
+		err = workspaceCmd(args)
+	case "members", "member":
+		err = membersCmd(args)
+	case "invitations", "invitation":
+		err = invitationsCmd(args)
 	case "ssh", "shell":
 		err = sshCmd(args)
 	case "environment", "environments":
@@ -266,7 +300,7 @@ func initCmd(args []string) error {
 	} else if err != nil {
 		return err
 	}
-	if err := saveLink(link{Project: p.Slug, Service: svc.Slug, ServiceID: svc.ID}); err != nil {
+	if err := saveLink(link{Project: p.Slug, Service: svc.Slug, ServiceID: svc.ID, Workspace: c.workspace}); err != nil {
 		return err
 	}
 	fmt.Printf("✓ linked to %s/%s\n  %s\n  next: shipo up\n", p.Slug, svc.Slug, svc.where())

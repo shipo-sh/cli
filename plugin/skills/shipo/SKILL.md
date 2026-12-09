@@ -20,6 +20,8 @@ European servers. You act with an **agent key**: the user stays in control.
   (internal address), `${{<service>.PUBLIC_URL}}`. If a value only the user knows is needed, ask them to run
   `shipo env set KEY=…` themselves.
 - Everything you do is written in the project's journal under your key's name.
+- An agent key works in the workspace it was made in (the user's own, or a team's they belong to). Inviting,
+  removing members and changing roles (`shipo members`) are the person's: do not try them with a key.
 - Use the MCP tools, or the CLI with `SHIPO_TOKEN` set to an agent key (the user creates one with
   `shipo keys create`). Never run `shipo token`, `shipo login` or `shipo approvals approve`: they are the
   person's, and the CLI refuses them outside a person's terminal. Without `SHIPO_TOKEN` the CLI acts with the

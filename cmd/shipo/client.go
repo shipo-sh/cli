@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +20,8 @@ import (
 type config struct {
 	API   string `json:"api"`
 	Token string `json:"token"`
+	// Workspace chosen with shipo workspace use (empty: your own).
+	Workspace string `json:"workspace,omitempty"`
 }
 
 // link is .shipo.json: which service this folder deploys to.
@@ -28,6 +31,8 @@ type link struct {
 	ServiceID string `json:"serviceId"`
 	// Environment is shown only; Project already names the environment's project (shop-staging).
 	Environment string `json:"environment,omitempty"`
+	// Workspace the project belongs to, when it is not your own (someone else's you are a member of).
+	Workspace string `json:"workspace,omitempty"`
 }
 
 type project struct {
@@ -154,17 +159,76 @@ func newClient() (*client, error) {
 				api = defaultAPI
 			}
 		}
-		return &client{api: strings.TrimSuffix(api, "/"), token: t}, nil
+		return withWorkspace(&client{api: strings.TrimSuffix(api, "/"), token: t}, "")
 	}
+	c, err := loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	return withWorkspace(&client{api: c.API, token: c.Token}, c.Workspace)
+}
+
+// workspaceFlag is --workspace, taken out of the arguments by main.
+var workspaceFlag string
+
+// withWorkspace picks the workspace: --workspace, else SHIPO_WORKSPACE, else saved (from shipo
+// workspace use). An e-mail is the owner of the workspace, looked up among yours.
+func withWorkspace(c *client, saved string) (*client, error) {
+	ws := cmp.Or(workspaceFlag, os.Getenv("SHIPO_WORKSPACE"))
+	c.explicit = ws != ""
+	ws = cmp.Or(ws, saved)
+	if ws == "" || ws == "me" {
+		return c, nil
+	}
+	id, err := c.resolveWorkspace(ws)
+	if err != nil {
+		return nil, err
+	}
+	c.workspace = id
+	return c, nil
+}
+
+type workspace struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	Role  string `json:"role"`
+}
+
+// resolveWorkspace turns an owner's e-mail (or an id) into a workspace id you belong to.
+func (c *client) resolveWorkspace(ws string) (string, error) {
+	var out struct{ Workspaces []workspace }
+	bare := *c
+	bare.workspace = ""
+	if err := bare.do("GET", "/v1/workspaces", nil, &out); err != nil {
+		return "", err
+	}
+	for _, w := range out.Workspaces {
+		if w.ID == ws || strings.EqualFold(w.Owner, ws) {
+			return w.ID, nil
+		}
+	}
+	return "", fmt.Errorf("no workspace %q among yours: shipo workspaces lists them", ws)
+}
+
+// setAuth adds the token, and the workspace when one is chosen.
+func (c *client) setAuth(h http.Header) {
+	h.Set("Authorization", "Bearer "+c.token)
+	if c.workspace != "" {
+		h.Set("Shipo-Workspace", c.workspace)
+	}
+}
+
+// loadConfig reads the saved login (shipo login).
+func loadConfig() (config, error) {
+	var c config
 	data, err := os.ReadFile(configPath())
 	if err != nil {
-		return nil, errors.New("not logged in: shipo login (or set SHIPO_TOKEN to an agent key)")
+		return c, errors.New("not logged in: shipo login (or set SHIPO_TOKEN to an agent key)")
 	}
-	var c config
 	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("%s: %w", configPath(), err)
+		return c, fmt.Errorf("%s: %w", configPath(), err)
 	}
-	return &client{api: c.API, token: c.Token}, nil
+	return c, nil
 }
 
 const defaultAPI = "https://api.shipo.sh"
@@ -187,11 +251,16 @@ func linked() (*client, link, error) {
 	if err := json.Unmarshal(data, &l); err != nil {
 		return nil, link{}, fmt.Errorf(".shipo.json: %w", err)
 	}
+	if !c.explicit {
+		c.workspace = l.Workspace // the linked project's workspace (empty: your own)
+	}
 	return c, l, nil
 }
 
 type client struct {
 	api, token string
+	workspace  string // sent as Shipo-Workspace; empty: your own (or an agent key's)
+	explicit   bool   // chosen by --workspace or SHIPO_WORKSPACE: wins over the folder's link
 }
 
 type httpError struct {
@@ -222,7 +291,7 @@ func (c *client) doRaw(method, path, contentType string, body []byte, out any) e
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	c.setAuth(req.Header)
 	if body != nil {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -296,7 +365,7 @@ func (c *client) stream(path, prefix string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	c.setAuth(req.Header)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
@@ -422,7 +491,7 @@ func (c *client) download(path string, w io.Writer) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	c.setAuth(req.Header)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, err

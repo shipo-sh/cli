@@ -52,8 +52,14 @@ func (c *client) dialStream(path string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nUpgrade: shipo-stream\r\nConnection: Upgrade\r\nUser-Agent: shipo-cli\r\n\r\n",
-		path, u.Host, c.token)
+	h := http.Header{}
+	c.setAuth(h)
+	h.Set("Upgrade", "shipo-stream")
+	h.Set("Connection", "Upgrade")
+	h.Set("User-Agent", "shipo-cli")
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n", path, u.Host)
+	h.Write(conn)
+	io.WriteString(conn, "\r\n")
 	r := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(r, nil)
 	if err != nil {
