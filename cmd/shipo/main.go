@@ -169,6 +169,9 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
+		if code, ok := err.(exitStatus); ok {
+			os.Exit(int(code)) // shipo ssh -- cmd: the remote command's own code
+		}
 		fmt.Fprintln(os.Stderr, "✗", err)
 		os.Exit(1)
 	}

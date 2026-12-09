@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,7 +79,8 @@ func interactive(c *client, path string) error {
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	conn, err := c.dialStream(fmt.Sprintf("%s%srows=%d&cols=%d", path, sep, rows, cols))
+	nonce := randomNonce()
+	conn, err := c.dialStream(fmt.Sprintf("%s%srows=%d&cols=%d&status=%s", path, sep, rows, cols, nonce))
 	if err != nil {
 		return err
 	}
@@ -88,8 +92,79 @@ func interactive(c *client, path string) error {
 		go func() { <-sig; restore(); os.Exit(1) }()
 	}
 	go io.Copy(conn, os.Stdin)
-	io.Copy(os.Stdout, conn)
+	out := &exitFilter{w: os.Stdout, marker: []byte("\x00\x00shipo-exit:" + nonce + ":")}
+	io.Copy(out, conn)
+	out.flush()
+	if out.code != 0 {
+		return exitStatus(out.code)
+	}
 	return nil
+}
+
+// exitStatus: the remote command failed with this code; shipo exits with it, saying nothing more.
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+func randomNonce() string {
+	b := make([]byte, 12)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// exitFilter passes the session's output through, except the trailer the API ends it with
+// (marker, then the exit code and a newline), which it reads into code. An older API sends none:
+// code stays 0. Bytes that might start the marker wait for the next ones (only after two NULs).
+type exitFilter struct {
+	w       io.Writer
+	marker  []byte
+	pending []byte
+	tail    []byte // after the marker: the code, until its newline
+	found   bool
+	code    int
+}
+
+func (f *exitFilter) Write(p []byte) (int, error) {
+	if f.found {
+		f.tail = append(f.tail, p...)
+		f.parse()
+		return len(p), nil
+	}
+	f.pending = append(f.pending, p...)
+	if i := bytes.Index(f.pending, f.marker); i >= 0 {
+		if _, err := f.w.Write(f.pending[:i]); err != nil {
+			return 0, err
+		}
+		f.found, f.tail, f.pending = true, append([]byte(nil), f.pending[i+len(f.marker):]...), nil
+		f.parse()
+		return len(p), nil
+	}
+	keep := 0 // the longest end of pending that could begin the marker
+	for k := min(len(f.marker)-1, len(f.pending)); k > 0; k-- {
+		if bytes.HasPrefix(f.marker, f.pending[len(f.pending)-k:]) {
+			keep = k
+			break
+		}
+	}
+	if _, err := f.w.Write(f.pending[:len(f.pending)-keep]); err != nil {
+		return 0, err
+	}
+	f.pending = append([]byte(nil), f.pending[len(f.pending)-keep:]...)
+	return len(p), nil
+}
+
+func (f *exitFilter) parse() {
+	if i := bytes.IndexByte(f.tail, '\n'); i >= 0 {
+		f.code, _ = strconv.Atoi(string(f.tail[:i]))
+	}
+}
+
+// flush writes what was held back when the stream ended without the trailer.
+func (f *exitFilter) flush() {
+	if !f.found && len(f.pending) > 0 {
+		f.w.Write(f.pending)
+		f.pending = nil
+	}
 }
 
 func stdoutTerminal() bool {
