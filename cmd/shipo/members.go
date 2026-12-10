@@ -126,7 +126,7 @@ func membersCmd(args []string) error {
 		if err := c.do("POST", "/v1/invitations", map[string]string{"email": email, "role": role}, &inv); err != nil {
 			return err
 		}
-		fmt.Printf("✓ %s invited as %s until %s\n  they sign in to Shipo with that address and run: shipo invitations accept\n",
+		fmt.Printf("✓ %s invited as %s until %s\n  they get an e-mail with a link to join; signed in with that address, shipo invitations accept also works\n",
 			inv.Email, inv.Role, inv.ExpiresAt.Format("2006-01-02"))
 		return nil
 	case "role":
@@ -206,7 +206,7 @@ func invitationsCmd(args []string) error {
 		for _, i := range invs {
 			fmt.Printf("  %-14s %s's workspace, as %s (until %s)\n", i.ID, i.Owner, i.Role, i.ExpiresAt.Format("2006-01-02"))
 		}
-		fmt.Println("\n  shipo invitations accept ID | decline ID")
+		fmt.Println("\n  shipo invitations accept ID\n  to decline: the link in the invitation e-mail, or let it expire")
 		return nil
 	}
 	action := args[0]

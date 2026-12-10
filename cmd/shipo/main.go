@@ -78,10 +78,10 @@ Teams (a workspace is an account: yours, or one you were invited to)
   shipo workspaces                      the workspaces you belong to, and your role
   shipo workspace use OWNER-EMAIL | me  where the next commands act (or --workspace X on any command)
   shipo members                         the members of the workspace, and pending invitations
-  shipo members invite EMAIL [--admin]  invite someone (they accept with shipo invitations accept)
+  shipo members invite EMAIL [--admin]  invite someone (they get an e-mail with a link to join)
   shipo members role EMAIL admin|member change a role (admins invite, remove and delete projects)
   shipo members rm EMAIL                remove a member (or cancel their invitation)
-  shipo invitations [accept|decline ID] invitations you received
+  shipo invitations [accept ID]         invitations you received
 
 Agents (Claude Code, Cursor, Codex…)
   shipo keys add laptop --agent claude-code   a key for an agent, limited to this project
