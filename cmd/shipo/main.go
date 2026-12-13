@@ -26,6 +26,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
        [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
+       [--image-from web]                …running web's image, each new version of it (a cron beside its app)
+       [--cron "*/5 * * * *" --http URL] …a cron job that only calls a URL (Bearer $CRON_SECRET when set)
   shipo template list                   ready-made apps (n8n, Metabase, WordPress…)
   shipo template deploy n8n --project P deploy one, with its database and volume
   shipo up [--dry-run]                  build and deploy this folder (--dry-run: list what would be sent)
@@ -58,6 +60,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo scale 1..5 [--cpu 70] [--rps 50]  as many as the load needs (CPU %, requests/s per instance)
   shipo set sleep=30m | sleep=off       stop after that long without requests; the next request wakes it
   shipo set start="CMD" | schedule="…"  change the start command (empty: the image's) or the cron schedule
+  shipo set image-from=web             run web's image and each new version of it (empty: build its own again)
   shipo set cpu=0.5 memory=1GB          size of each instance (default 1 vCPU, 512 MB)
   shipo set port=5678                   the port the app listens on (default 8080, given as $PORT)
   shipo set healthcheck=/health         live only once this path answers (empty: removed)
@@ -254,9 +257,14 @@ func initCmd(args []string) error {
 	worker := fs.Bool("worker", false, "a worker: runs continuously, no address")
 	cron := fs.String("cron", "", "a cron job with this schedule, in UTC")
 	start := fs.String("start", "", "start command (default: the image's)")
+	imageFrom := fs.String("image-from", "", "run this other service's image, and each new version of it (no build)")
+	httpURL := fs.String("http", "", "a cron job that calls this URL (with Authorization: Bearer $CRON_SECRET when set)")
 	fs.Parse(reorder(fs, args))
 	if *worker && *cron != "" {
 		return errors.New("--worker and --cron do not go together")
+	}
+	if *httpURL != "" && (*cron == "" || *imageFrom != "" || *start != "") {
+		return errors.New(`--http goes with --cron, alone: shipo init P --service ping --cron "*/5 * * * *" --http URL`)
 	}
 	body := map[string]any{"kind": "web"}
 	switch {
@@ -316,8 +324,45 @@ func initCmd(args []string) error {
 	if err := saveLink(link{Project: p.Slug, Service: svc.Slug, ServiceID: svc.ID, Workspace: c.workspace}); err != nil {
 		return err
 	}
-	fmt.Printf("✓ linked to %s/%s\n  %s\n  next: shipo up\n", p.Slug, svc.Slug, svc.where())
+	switch {
+	case *httpURL != "":
+		if err := setupHTTPCron(c, svc, *httpURL); err != nil {
+			return err
+		}
+		fmt.Printf("✓ %s/%s calls %s on its schedule (UTC)\n  the secret, if the URL checks one: shipo env set CRON_SECRET=…  (or ${{shared.CRON_SECRET}})\n  try it now: shipo run\n", p.Slug, svc.Slug, *httpURL)
+	case *imageFrom != "":
+		if err := c.do("PATCH", "/v1/services/"+svc.ID, map[string]string{"imageFrom": *imageFrom}, nil); err != nil {
+			return err
+		}
+		fmt.Printf("✓ %s/%s runs the image of %s, and each new version of it: no shipo up here\n", p.Slug, svc.Slug, *imageFrom)
+	default:
+		fmt.Printf("✓ linked to %s/%s\n  %s\n  next: shipo up\n", p.Slug, svc.Slug, svc.where())
+	}
 	return nil
+}
+
+// httpCronImage is a small image with curl, pinned: what an HTTP cron job runs.
+const httpCronImage = "curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"
+
+// httpCronCommand calls $CRON_URL, with the secret when there is one, as Vercel's cron jobs do. A
+// status other than 2xx/3xx fails the run (a "failed cron run" event).
+const httpCronCommand = `set -- -fsS -o /dev/null -w 'HTTP %{http_code} in %{time_total}s\n' --max-time 3500
+if [ -n "${CRON_SECRET:-}" ]; then set -- "$@" -H "Authorization: Bearer $CRON_SECRET"; fi
+exec curl "$@" "$CRON_URL"`
+
+// setupHTTPCron makes a cron service call a URL: the smallest size, CRON_URL, the curl image.
+func setupHTTPCron(c *client, svc service, url string) error {
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "${{") {
+		return fmt.Errorf("--http takes a URL (https://… or ${{web.URL}}/api/cron/…), not %q", url)
+	}
+	if err := c.do("PATCH", "/v1/services/"+svc.ID, map[string]any{"startCommand": httpCronCommand, "cpu": 0.1, "memoryMb": 128}, nil); err != nil {
+		return err
+	}
+	if err := c.do("PATCH", "/v1/services/"+svc.ID+"/env", map[string]*string{"CRON_URL": &url}, nil); err != nil {
+		return err
+	}
+	var d deployment
+	return c.do("POST", "/v1/services/"+svc.ID+"/deployments", map[string]string{"image": httpCronImage}, &d)
 }
 
 func up(args []string) error {
@@ -660,6 +705,8 @@ func setCmd(args []string) error {
 			body["schedule"] = v
 		case k == "healthcheck":
 			patch["healthcheckPath"] = v
+		case k == "image-from" || k == "image_from":
+			patch["imageFrom"] = v
 		case k == "predeploy" || k == "pre_deploy":
 			patch["preDeploy"] = v
 		case k == "port":

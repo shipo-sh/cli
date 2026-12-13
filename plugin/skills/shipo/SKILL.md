@@ -54,7 +54,11 @@ European servers. You act with an **agent key**: the user stays in control.
    healthcheck = "/health"
    port = 8080                      # the app listens on $PORT
    ```
-4. A database: `add_database` with `linkTo: project/service` gives it `DATABASE_URL` on the next deploy.
+4. Cron jobs: one that only calls the app (Vercel-style `/api/cron/...`) needs no build:
+   `shipo init <project> --service ping --cron "*/5 * * * *" --http '${{web.URL}}/api/cron/x'` (the internal
+   address: no proxy timeout), with `CRON_SECRET` set by the user. One that runs the app's own code:
+   `--image-from web` (or `update_service` with `{"imageFrom": "web"}`): it takes each new version of web.
+5. A database: `add_database` with `linkTo: project/service` gives it `DATABASE_URL` on the next deploy.
 
 ## When something fails
 
