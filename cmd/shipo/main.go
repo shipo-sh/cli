@@ -27,7 +27,9 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
        [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
        [--image-from web]                …running web's image, each new version of it (a cron beside its app)
-       [--cron "*/5 * * * *" --http URL] …a cron job that only calls a URL (Bearer $CRON_SECRET when set)
+       [--cron "*/5 * * * *" --http URL] …a cron job that only calls a URL, with Bearer CRON_SECRET (the shared
+                                         one, or the folder's service's); --http and --image-from keep the folder's link
+       [--no-link]                       …and leave this folder linked where it is
   shipo import vercel [--project P]      from a Vercel project's folder: project, web service, variables
                                         (names shown, values never), vercel.json crons; then shipo up
   shipo template list                   ready-made apps (n8n, Metabase, WordPress…)
@@ -41,6 +43,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo logs [-f] [--tail N]            the app's logs
   shipo logs --since 2h [--grep TEXT]   past logs (14 days), instances gone since included
   shipo logs --db NAME [--since 1d]     a database's logs
+  shipo logs --build [DEPLOYMENT] [-f]  a build's logs (the latest deployment's), to read again
   shipo metrics [--since 6h] [--db NAME]  CPU, memory, network, requests, errors, latency
   shipo ssh [-- CMD…]                   a shell (or a command) in a running instance
   shipo environment [list]              the project's environments (production, staging…)
@@ -263,6 +266,7 @@ func initCmd(args []string) error {
 	start := fs.String("start", "", "start command (default: the image's)")
 	imageFrom := fs.String("image-from", "", "run this other service's image, and each new version of it (no build)")
 	httpURL := fs.String("http", "", "a cron job that calls this URL (with Authorization: Bearer $CRON_SECRET when set)")
+	noLink := fs.Bool("no-link", false, "create the service without linking this folder to it")
 	fs.Parse(reorder(fs, args))
 	if *worker && *cron != "" {
 		return errors.New("--worker and --cron do not go together")
@@ -325,15 +329,25 @@ func initCmd(args []string) error {
 	} else if err != nil {
 		return err
 	}
-	if err := saveLink(link{Project: p.Slug, Service: svc.Slug, ServiceID: svc.ID, Workspace: c.workspace}); err != nil {
+	// A service with no code of its own (--http, --image-from) leaves the folder linked where it was:
+	// it is usually created from its app's folder.
+	prev, hadLink := readLink()
+	if *noLink || (hadLink && (*httpURL != "" || *imageFrom != "")) {
+		if hadLink {
+			fmt.Printf("  (this folder stays linked to %s)\n", prev.Service)
+		}
+	} else if err := saveLink(link{Project: p.Slug, Service: svc.Slug, ServiceID: svc.ID, Workspace: c.workspace}); err != nil {
 		return err
 	}
 	switch {
 	case *httpURL != "":
+		if err := cronSecretRef(c, p.Slug, svc, prev, hadLink); err != nil {
+			return err
+		}
 		if err := setupHTTPCron(c, svc, *httpURL); err != nil {
 			return err
 		}
-		fmt.Printf("✓ %s/%s calls %s on its schedule (UTC)\n  the secret, if the URL checks one: shipo env set CRON_SECRET=…  (or ${{shared.CRON_SECRET}})\n  try it now: shipo run\n", p.Slug, svc.Slug, *httpURL)
+		fmt.Printf("✓ %s/%s calls %s on its schedule (UTC)\n", p.Slug, svc.Slug, *httpURL)
 	case *imageFrom != "":
 		if err := c.do("PATCH", "/v1/services/"+svc.ID, map[string]string{"imageFrom": *imageFrom}, nil); err != nil {
 			return err
@@ -343,6 +357,32 @@ func initCmd(args []string) error {
 		fmt.Printf("✓ linked to %s/%s\n  %s\n  next: shipo up\n", p.Slug, svc.Slug, svc.where())
 	}
 	return nil
+}
+
+// cronSecretRef gives an HTTP cron job the app's CRON_SECRET, as a reference (the value never
+// leaves Shipo): the project's shared one, or the one of the service this folder is linked to.
+func cronSecretRef(c *client, projectSlug string, svc service, prev link, hadLink bool) error {
+	ref := ""
+	var vars map[string]string
+	if c.do("GET", "/v1/projects/"+projectSlug+"/env", nil, &vars) == nil {
+		if _, ok := vars["CRON_SECRET"]; ok {
+			ref = "${{shared.CRON_SECRET}}"
+		}
+	}
+	if ref == "" && hadLink && prev.Project == projectSlug && prev.ServiceID != svc.ID {
+		vars = nil
+		if c.do("GET", "/v1/services/"+prev.ServiceID+"/env", nil, &vars) == nil {
+			if _, ok := vars["CRON_SECRET"]; ok {
+				ref = "${{" + prev.Service + ".CRON_SECRET}}"
+			}
+		}
+	}
+	if ref == "" {
+		fmt.Println("  no CRON_SECRET found (shared, or on this folder's service): the calls go without Authorization")
+		return nil
+	}
+	fmt.Printf("  sends Authorization: Bearer %s\n", ref)
+	return c.do("PATCH", "/v1/services/"+svc.ID+"/env", map[string]*string{"CRON_SECRET": &ref}, nil)
 }
 
 // httpCronImage is a small image with curl, pinned: what an HTTP cron job runs.
@@ -428,16 +468,33 @@ func up(args []string) error {
 		return nil
 	}
 	fmt.Println("→ building")
-	if err := c.stream("/v1/deployments/"+d.ID+"/logs?follow=1", "  │ "); err != nil {
-		fmt.Fprintln(os.Stderr, "  (build logs interrupted:", err, ")")
-	}
+	followBuild(c, d.ID)
 	return waitDeployment(c, l, d.ID)
+}
+
+// followBuild prints a build's logs as they come; a cut connection is taken up again where it
+// stopped, as long as the build runs (the build itself never depends on it).
+func followBuild(c *client, id string) {
+	seen := 0
+	for try := 0; ; try++ {
+		n, err := c.streamFrom("/v1/deployments/"+id+"/logs?follow=1", "  │ ", seen)
+		seen = max(seen, n)
+		if err == nil {
+			return
+		}
+		var d deployment
+		if try >= 20 || c.do("GET", "/v1/deployments/"+id, nil, &d) != nil || (d.Status != "queued" && d.Status != "building") {
+			fmt.Fprintln(os.Stderr, "  (build logs interrupted:", err, "; read them again: shipo logs --build", id+")")
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // waitDeployment polls until the deployment is live or failed, then shows the outcome.
 func waitDeployment(c *client, l link, id string) error {
 	fmt.Print("→ rolling out ")
-	deadline := time.Now().Add(10 * time.Minute)
+	deadline := time.Now().Add(45 * time.Minute) // a big build may take a while
 	for time.Now().Before(deadline) {
 		var d deployment
 		if err := c.do("GET", "/v1/deployments/"+id, nil, &d); err != nil {
@@ -462,7 +519,7 @@ func waitDeployment(c *client, l link, id string) error {
 		fmt.Print(".")
 		time.Sleep(2 * time.Second)
 	}
-	return errors.New("still not live after 10 minutes: see shipo status")
+	return errors.New("still not live after 45 minutes: see shipo status")
 }
 
 func status() error {
@@ -536,10 +593,30 @@ func logs(args []string) error {
 	until := fs.String("until", "", "history: up to this long ago or this time")
 	grep := fs.String("grep", "", "history: only lines containing this text")
 	db := fs.String("db", "", "the logs of this database instead")
-	fs.Parse(args)
+	build := fs.Bool("build", false, "a build's logs: the latest deployment's, or the one given (shipo logs --build DEPLOYMENT)")
+	fs.Parse(reorder(fs, args))
 	c, l, err := linked()
 	if err != nil {
 		return err
+	}
+	if *build {
+		id := fs.Arg(0)
+		if id == "" {
+			var ds []deployment
+			if err := c.do("GET", "/v1/services/"+l.ServiceID+"/deployments", nil, &ds); err != nil {
+				return err
+			}
+			if len(ds) == 0 {
+				return errors.New("no deployment yet")
+			}
+			id = ds[0].ID
+		}
+		fmt.Printf("build of %s:\n", id)
+		if *follow {
+			followBuild(c, id)
+			return nil
+		}
+		return c.stream("/v1/deployments/"+id+"/logs", "  │ ")
 	}
 	q := url.Values{"tail": {strconv.Itoa(*tail)}}
 	if *follow {
@@ -627,7 +704,20 @@ func redeploy() error {
 		return err
 	}
 	var d deployment
-	if err := c.do("POST", "/v1/services/"+l.ServiceID+"/redeploy", nil, &d); err != nil {
+	err = c.do("POST", "/v1/services/"+l.ServiceID+"/redeploy", nil, &d)
+	if apiStatus(err) == 409 {
+		// Nothing live yet (a first deployment failed, e.g. a variable was missing): a ready-made
+		// image is deployed again, with the variables as they are now.
+		var ds []deployment
+		if c.do("GET", "/v1/services/"+l.ServiceID+"/deployments", nil, &ds) == nil && len(ds) > 0 && ds[0].Kind == "image" && ds[0].Image != nil {
+			if err := c.do("POST", "/v1/services/"+l.ServiceID+"/deployments", map[string]string{"image": *ds[0].Image}, &d); err != nil {
+				return err
+			}
+			fmt.Printf("→ deployment %s (%s again)\n", d.ID, *ds[0].Image)
+			return waitDeployment(c, l, d.ID)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Printf("→ deployment %s (same image as %s)\n", d.ID, deref(d.SourceOf))

@@ -127,6 +127,7 @@ type deployment struct {
 	CommitSHA *string   `json:"commitSha"`
 	CommitMsg *string   `json:"commitMessage"`
 	GitRef    *string   `json:"gitRef"`
+	Image     *string   `json:"image"`
 }
 
 func configPath() string {
@@ -232,6 +233,13 @@ func loadConfig() (config, error) {
 }
 
 const defaultAPI = "https://api.shipo.sh"
+
+// readLink reads this folder's .shipo.json, if there is one.
+func readLink() (link, bool) {
+	var l link
+	data, err := os.ReadFile(".shipo.json")
+	return l, err == nil && json.Unmarshal(data, &l) == nil && l.ServiceID != ""
+}
 
 func saveLink(l link) error {
 	data, _ := json.MarshalIndent(l, "", "  ")
@@ -361,25 +369,35 @@ func (c *client) waitApproval(a approval, link string) ([]byte, error) {
 
 // stream prints a streamed text response line by line.
 func (c *client) stream(path, prefix string) error {
+	_, err := c.streamFrom(path, prefix, 0)
+	return err
+}
+
+// streamFrom prints the stream's lines after the first skip ones (a reconnection, the beginning
+// already shown), and returns how many lines it read in all.
+func (c *client) streamFrom(path, prefix string, skip int) (int, error) {
 	req, err := http.NewRequest("GET", c.api+path, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	c.setAuth(req.Header)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return httpError{resp.StatusCode, resp.Status}
+		return 0, httpError{resp.StatusCode, resp.Status}
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	n := 0
 	for sc.Scan() {
-		fmt.Println(prefix + sc.Text())
+		if n++; n > skip {
+			fmt.Println(prefix + sc.Text())
+		}
 	}
-	return sc.Err()
+	return n, sc.Err()
 }
 
 // ---- small helpers ----

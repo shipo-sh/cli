@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -130,12 +132,48 @@ func importVercel(args []string) error {
 		}
 	}
 	fmt.Printf("✓ %s/%s, linked to this folder\n", p.Slug, web.Slug)
+	// Vercel never gives back its Sensitive variables: their stand-ins are left out, to be set by hand.
+	var missing []string
+	if bad := placeholders(env, order); len(bad) > 0 {
+		missing = bad
+		kept := order[:0:0]
+		for _, k := range order {
+			if !slices.Contains(bad, k) {
+				kept = append(kept, k)
+			}
+		}
+		order = kept
+	}
 	if len(order) > 0 {
 		names, skipped, err := sendEnv(c, "/v1/services/"+web.ID+"/env", env, order, false)
 		if err != nil {
 			return err
 		}
 		printImported(names, skipped)
+	}
+	webHas := map[string]bool{}
+	for _, k := range order {
+		webHas[k] = !isPlatformVar(k)
+	}
+	if len(missing) > 0 {
+		fmt.Printf("\n%d variables are not given back by Vercel (Sensitive) or empty:\n", len(missing))
+		typed := askSecrets(missing)
+		if len(typed) > 0 {
+			patch := map[string]*string{}
+			for k, v := range typed {
+				patch[k] = &v
+				webHas[k] = true
+			}
+			if err := c.do("PATCH", "/v1/services/"+web.ID+"/env", patch, nil); err != nil {
+				return err
+			}
+			fmt.Printf("✓ %d set (values not shown)\n", len(typed))
+		}
+		for _, k := range missing {
+			if !webHas[k] {
+				fmt.Printf("  still to set: shipo env set %s=…\n", k)
+			}
+		}
 	}
 
 	for _, cr := range vc.Crons {
@@ -150,7 +188,7 @@ func importVercel(args []string) error {
 		if err := setupHTTPCron(c, svc, "${{"+web.Slug+".URL}}"+cr.Path); err != nil {
 			return fmt.Errorf("cron %s: %w", cr.Path, err)
 		}
-		if _, ok := env["CRON_SECRET"]; ok {
+		if webHas["CRON_SECRET"] { // a reference to a variable web lacks would fail the deployment
 			ref := "${{" + web.Slug + ".CRON_SECRET}}"
 			if err := c.do("PATCH", "/v1/services/"+svc.ID+"/env", map[string]*string{"CRON_SECRET": &ref}, nil); err != nil {
 				return err
@@ -159,8 +197,9 @@ func importVercel(args []string) error {
 		fmt.Printf("✓ cron %s: %s calls %s (UTC, like Vercel)\n", svc.Slug, cr.Schedule, cr.Path)
 	}
 	if len(vc.Crons) > 0 {
-		if _, ok := env["CRON_SECRET"]; !ok {
-			fmt.Println("  no CRON_SECRET among the variables: if the routes check one, shipo env set CRON_SECRET=… on web")
+		if !webHas["CRON_SECRET"] {
+			fmt.Println("  web has no CRON_SECRET: the cron jobs call without Authorization. If the routes check one:")
+			fmt.Println("  shipo env --shared set CRON_SECRET=…, then on web and on each cron job CRON_SECRET=${{shared.CRON_SECRET}}")
 		}
 	}
 	if len(vc.other) > 0 {
@@ -205,6 +244,43 @@ func nameSet(fs *flag.FlagSet, name string) bool {
 	set := false
 	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
 	return set
+}
+
+// askSecrets asks, on a terminal only, for each value Vercel did not give back, without echoing
+// it: Enter leaves one out. Elsewhere (an agent, CI) it asks nothing.
+func askSecrets(keys []string) map[string]string {
+	out := map[string]string{}
+	if os.Getenv("SHIPO_NO_PROMPT") != "" {
+		return out
+	}
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		return out
+	}
+	defer tty.Close()
+	stty := func(arg string) error {
+		cmd := exec.Command("stty", arg)
+		cmd.Stdin = tty
+		return cmd.Run()
+	}
+	if stty("-echo") != nil {
+		return out
+	}
+	defer stty("echo")
+	fmt.Fprintln(tty, "  type each value (not shown), or Enter to set it later:")
+	r := bufio.NewReader(tty)
+	for _, k := range keys {
+		fmt.Fprintf(tty, "  %s: ", k)
+		line, err := r.ReadString('\n')
+		fmt.Fprintln(tty)
+		if err != nil {
+			break
+		}
+		if v := strings.TrimRight(line, "\r\n"); v != "" {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // ensureProject creates the project, or takes it when it exists and is ours.

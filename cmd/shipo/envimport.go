@@ -104,6 +104,29 @@ func unescapeDouble(s string) string {
 	return b.String()
 }
 
+// placeholders finds variables whose value is surely not the real one: empty, or the same value
+// (6 characters or more) for 3 variables or more. vercel env pull writes such a stand-in for the
+// variables marked Sensitive, whose values Vercel never gives back.
+func placeholders(env map[string]string, order []string) []string {
+	byValue := map[string][]string{}
+	var out []string
+	for _, k := range order {
+		v := env[k]
+		if strings.TrimSpace(v) == "" {
+			out = append(out, k)
+		} else if len(v) >= 6 {
+			byValue[v] = append(byValue[v], k)
+		}
+	}
+	for _, keys := range byValue {
+		if len(keys) >= 3 {
+			out = append(out, keys...)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // platformVars are the variables a host sets for itself: copied over, they would make the app
 // believe it still runs there (Vercel's VERCEL_*, Heroku's DYNO, Railway's RAILWAY_*…).
 var platformVars = []string{"VERCEL_", "NX_DAEMON", "TURBO_", "RAILWAY_", "RENDER_", "DYNO", "HEROKU_", "FLY_", "NETLIFY_"}
@@ -120,22 +143,24 @@ func isPlatformVar(k string) bool {
 // envImport sends every variable of a .env file (or stdin with "-") in one change. It prints the
 // names only: the values never reach the terminal, nor an agent's transcript.
 func envImport(c *client, path string, args []string) error {
-	keepAll := false
+	keepAll, force := false, false
 	file := ""
 	for _, a := range args {
 		switch {
 		case a == "--all":
 			keepAll = true
+		case a == "--force":
+			force = true
 		case strings.HasPrefix(a, "-") && a != "-":
-			return fmt.Errorf("unknown option %s (usage: shipo env import FILE|- [--all])", a)
+			return fmt.Errorf("unknown option %s (usage: shipo env import FILE|- [--all] [--force])", a)
 		case file == "":
 			file = a
 		default:
-			return errors.New("usage: shipo env import FILE|- [--all]")
+			return errors.New("usage: shipo env import FILE|- [--all] [--force]")
 		}
 	}
 	if file == "" {
-		return errors.New("usage: shipo env import FILE|- [--all]   (e.g. a file made by: vercel env pull)")
+		return errors.New("usage: shipo env import FILE|- [--all] [--force]   (e.g. a file made by: vercel env pull)")
 	}
 	var r io.Reader = os.Stdin
 	if file != "-" {
@@ -149,6 +174,12 @@ func envImport(c *client, path string, args []string) error {
 	env, order, err := parseDotenv(r)
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
+	}
+	if bad := placeholders(env, order); len(bad) > 0 && !force {
+		return fmt.Errorf("%s: nothing sent: these variables are empty or share one value, surely not their real one "+
+			"(Vercel's \"Sensitive\" variables are never given back by vercel env pull):\n  %s\n"+
+			"set them yourself (shipo env set KEY=…) and remove them from the file, or --force to send it as it is",
+			file, strings.Join(bad, "\n  "))
 	}
 	names, skipped, err := sendEnv(c, path, env, order, keepAll)
 	if err != nil {

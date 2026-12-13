@@ -39,7 +39,7 @@ func TestImportVercel(t *testing.T) {
 	bin := filepath.Join(dir, "bin")
 	os.MkdirAll(bin, 0o755)
 	// The fake vercel writes what "vercel env pull FILE" writes.
-	os.WriteFile(filepath.Join(bin, "vercel"), []byte("#!/bin/sh\nprintf 'DATABASE_URL=\"postgres://x\"\\nCRON_SECRET=\"s3cret\"\\nVERCEL_URL=\"x.vercel.app\"\\n' > \"$3\"\n"), 0o755)
+	os.WriteFile(filepath.Join(bin, "vercel"), []byte("#!/bin/sh\nprintf 'DATABASE_URL=\"postgres://x\"\\nCRON_SECRET=\"s3cret\"\\nVERCEL_URL=\"x.vercel.app\"\\nA=\"hidden-by-vercel\"\\nB=\"hidden-by-vercel\"\\nC=\"hidden-by-vercel\"\\n' > \"$3\"\n"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	proj := filepath.Join(dir, "app")
 	os.MkdirAll(filepath.Join(proj, ".vercel"), 0o755)
@@ -74,6 +74,7 @@ func TestImportVercel(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("SHIPO_API", srv.URL)
 	t.Setenv("SHIPO_TOKEN", "test")
+	t.Setenv("SHIPO_NO_PROMPT", "1")
 	wd, _ := os.Getwd()
 	defer os.Chdir(wd)
 	os.Chdir(proj)
@@ -85,6 +86,9 @@ func TestImportVercel(t *testing.T) {
 	if !strings.Contains(env, "DATABASE_URL") || !strings.Contains(env, "CRON_SECRET") || strings.Contains(env, "VERCEL_URL") {
 		t.Errorf("web variables: %s", env)
 	}
+	if strings.Contains(env, "hidden-by-vercel") {
+		t.Errorf("stand-ins sent: %s", env)
+	}
 	cronEnv := bodies["PATCH /v1/services/s2/env"]
 	if !strings.Contains(cronEnv, `${{web.URL}}/api/cron/examples`) || !strings.Contains(cronEnv, `${{web.CRON_SECRET}}`) || strings.Contains(cronEnv, "s3cret") {
 		t.Errorf("cron variables: %s", cronEnv)
@@ -94,5 +98,53 @@ func TestImportVercel(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(".shipo.json"); !strings.Contains(string(data), `"s1"`) {
 		t.Errorf("link: %s", data)
+	}
+}
+
+func TestPlaceholders(t *testing.T) {
+	env := map[string]string{"A": "same-value", "B": "same-value", "C": "same-value", "D": "", "E": "true", "F": "true", "G": "true", "H": "real"}
+	got := placeholders(env, []string{"A", "B", "C", "D", "E", "F", "G", "H"})
+	if strings.Join(got, ",") != "A,B,C,D" {
+		t.Fatalf("%v", got)
+	}
+}
+
+// TestInitHTTPKeepsLink: a cron job made from the app's folder leaves the folder on the app, and
+// takes the app's CRON_SECRET by reference.
+func TestInitHTTPKeepsLink(t *testing.T) {
+	bodies := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		key := r.Method + " " + r.URL.Path
+		bodies[key] += string(b)
+		switch key {
+		case "POST /v1/projects":
+			w.WriteHeader(409)
+		case "POST /v1/projects/ideajury/services":
+			w.WriteHeader(201)
+			io.WriteString(w, `{"id":"s2","slug":"ping"}`)
+		case "GET /v1/projects/ideajury/env":
+			io.WriteString(w, `{}`)
+		case "GET /v1/services/s1/env":
+			io.WriteString(w, `{"CRON_SECRET":"x"}`)
+		default:
+			io.WriteString(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SHIPO_API", srv.URL)
+	t.Setenv("SHIPO_TOKEN", "test")
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	os.Chdir(t.TempDir())
+	os.WriteFile(".shipo.json", []byte(`{"project":"ideajury","service":"web","serviceId":"s1"}`), 0o644)
+	if err := initCmd([]string{"ideajury", "--service", "ping", "--cron", "*/5 * * * *", "--http", "${{web.URL}}/api/cron/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := readLink(); l.ServiceID != "s1" {
+		t.Errorf("relinked to %+v", l)
+	}
+	if env := bodies["PATCH /v1/services/s2/env"]; !strings.Contains(env, "${{web.CRON_SECRET}}") || !strings.Contains(env, "CRON_URL") {
+		t.Errorf("cron variables: %s", env)
 	}
 }
