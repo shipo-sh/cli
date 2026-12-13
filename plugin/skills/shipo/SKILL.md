@@ -26,8 +26,13 @@ European servers. You act with an **agent key**: the user stays in control.
   `shipo keys create`). Never run `shipo token`, `shipo login` or `shipo approvals approve`: they are the
   person's, and the CLI refuses them outside a person's terminal. Without `SHIPO_TOKEN` the CLI acts with the
   user's own login, where nothing waits for approval: then ask before any deletion.
+- Moving a project from another host with many variables: ask the user to run, in their own terminal,
+  `shipo env import <file>` on a .env they exported (e.g. `vercel env pull`): it shows the names only, never
+  the values, and leaves out the old host's own variables (`VERCEL_*`, `RAILWAY_*`…).
+- If the CLI says a newer version is out, ask the user to run `shipo upgrade` before working around a missing
+  option: the option is probably in the new version.
 - Before a first `shipo up`, check what would be sent with `shipo up --dry-run` (keys and `.env` files are left
-  out; never run it from the home folder).
+  out, and what `.gitignore`, `.shipoignore` and `.dockerignore` list; never run it from the home folder).
 
 ## Deploying
 

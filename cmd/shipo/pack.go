@@ -37,7 +37,7 @@ type rule struct {
 
 type ignorer struct{ rules []rule }
 
-// loadIgnore reads the root's ignore files (.gitignore, .shipoignore). Folders' own .gitignore files
+// loadIgnore reads the root's ignore files (.gitignore, .shipoignore, .dockerignore). Folders' own .gitignore files
 // are read as the walk enters them (ignorer.enter).
 func loadIgnore(root string) ignorer {
 	ig := ignorer{}
@@ -45,7 +45,40 @@ func loadIgnore(root string) ignorer {
 		ig.add("", p)
 	}
 	ig.enter(root, "")
+	ig.dockerignore(root)
 	return ig
+}
+
+// dockerignore adds the root's .dockerignore, many projects' only list of what not to send. Its
+// patterns are anchored at the root ("tmp" is ./tmp only, not a/tmp), unlike .gitignore's: each
+// becomes "/pattern" unless it already spans folders ("**/x").
+func (ig *ignorer) dockerignore(root string) {
+	f, err := os.Open(filepath.Join(root, ".dockerignore"))
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		neg := strings.HasPrefix(line, "!")
+		line = strings.TrimPrefix(strings.TrimPrefix(line, "!"), "./")
+		if line == "" || line == "*" && neg {
+			continue
+		}
+		if !strings.HasPrefix(line, "/") && !strings.HasPrefix(line, "**/") {
+			line = "/" + line
+		}
+		if neg {
+			line = "!" + line
+		}
+		ig.add("", line)
+	}
+	// Docker always sends the Dockerfile, whatever .dockerignore says ("*" then "!src" lists).
+	ig.add("", "!/Dockerfile")
 }
 
 // enter adds the ignore files of dir (rel: its path from the root, "" for the root).

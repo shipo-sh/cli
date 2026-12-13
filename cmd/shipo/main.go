@@ -20,7 +20,8 @@ import (
 const usage = `shipo — deploy apps and databases on the European cloud made for agents
 
   shipo login                           sign in from the browser (or --token TOKEN, e.g. in CI)
-  shipo version                         the version of this CLI
+  shipo version                         the version of this CLI (a newer one is announced after any command)
+  shipo upgrade                         replace this CLI with the latest release (checksum verified)
   shipo token                           print your token (to sign in to the console)
   shipo init PROJECT [--service NAME]   link this folder to a project and a service
        [--worker | --cron "0 3 * * *"]   …that runs continuously without an address, or on a schedule (UTC)
@@ -46,6 +47,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
   shipo env unset KEY…                  remove variables
+  shipo env import .env | -             set every variable of a .env file (or stdin), names shown, values never
+                                        (left out: the previous host's own, VERCEL_*, RAILWAY_*…; --all keeps them)
   shipo env --shared [set|unset …]      the project's shared variables
                                         values may reference others: ${{shared.KEY}}, ${{mydb.PASSWORD}},
                                         ${{api.URL}} (internal address), ${{api.PUBLIC_URL}}, ${{api.KEY}}
@@ -118,11 +121,19 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := all[0], all[1:]
+	// A notice on stderr once the command is done, when a newer CLI is out (checked once a day).
+	notice := func() {}
+	if cmd != "upgrade" && cmd != "ssh" && cmd != "shell" {
+		notice = startUpdateCheck()
+	}
 	var err error
 	switch cmd {
 	case "version", "--version", "-v":
 		fmt.Println("shipo", version)
+		notice()
 		return
+	case "upgrade", "update":
+		err = upgrade(args)
 	case "login":
 		err = login(args)
 	case "init":
@@ -207,8 +218,10 @@ func main() {
 			os.Exit(int(code)) // shipo ssh -- cmd: the remote command's own code
 		}
 		fmt.Fprintln(os.Stderr, "✗", err)
+		notice()
 		os.Exit(1)
 	}
+	notice()
 }
 
 func login(args []string) error {
@@ -539,6 +552,8 @@ func envCmd(args []string) error {
 			return err
 		}
 		defer fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
+	case args[0] == "import":
+		return envImport(c, path, args[1:])
 	case args[0] == "unset" && len(args) > 1:
 		patch := map[string]*string{}
 		for _, k := range args[1:] {
@@ -549,7 +564,7 @@ func envCmd(args []string) error {
 		}
 		defer fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
 	default:
-		return errors.New("usage: shipo env [set KEY=VALUE…|unset KEY…]")
+		return errors.New("usage: shipo env [set KEY=VALUE…|unset KEY…|import FILE|-]")
 	}
 	for _, k := range sortedKeys(env) {
 		fmt.Printf("%s=%s\n", k, env[k])

@@ -90,3 +90,36 @@ func TestPack(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerignore(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".dockerignore", "# comment\nvideo\n./marketing/\n**/*.mp4\ntmp\n!tmp/keep.txt\nDockerfile\n")
+	ig := loadIgnore(dir)
+	cases := []struct {
+		rel    string
+		dir    bool
+		ignore bool
+	}{
+		{"video", true, true},
+		{"src/video", true, false}, // anchored at the root, unlike .gitignore
+		{"marketing", true, true},
+		{"a/b/clip.mp4", false, true},
+		{"tmp", true, true},
+		{"Dockerfile", false, false}, // Docker sends it whatever .dockerignore says
+		{"src/app.ts", false, false},
+	}
+	for _, c := range cases {
+		if got := ig.match(c.rel, c.dir); got != c.ignore {
+			t.Errorf("%s: ignored=%v, want %v", c.rel, got, c.ignore)
+		}
+	}
+}
