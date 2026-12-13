@@ -28,6 +28,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
        [--start "CMD"]                   …with its own start command (e.g. "node worker.js")
        [--image-from web]                …running web's image, each new version of it (a cron beside its app)
        [--cron "*/5 * * * *" --http URL] …a cron job that only calls a URL (Bearer $CRON_SECRET when set)
+  shipo import vercel [--project P]      from a Vercel project's folder: project, web service, variables
+                                        (names shown, values never), vercel.json crons; then shipo up
   shipo template list                   ready-made apps (n8n, Metabase, WordPress…)
   shipo template deploy n8n --project P deploy one, with its database and volume
   shipo up [--dry-run]                  build and deploy this folder (--dry-run: list what would be sent)
@@ -135,6 +137,8 @@ func main() {
 		fmt.Println("shipo", version)
 		notice()
 		return
+	case "import":
+		err = importCmd(args)
 	case "upgrade", "update":
 		err = upgrade(args)
 	case "login":

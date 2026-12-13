@@ -29,6 +29,9 @@ European servers. You act with an **agent key**: the user stays in control.
 - Moving a project from another host with many variables: ask the user to run, in their own terminal,
   `shipo env import <file>` on a .env they exported (e.g. `vercel env pull`): it shows the names only, never
   the values, and leaves out the old host's own variables (`VERCEL_*`, `RAILWAY_*`…).
+- Moving a Vercel project: in its folder, ask the user to run `shipo import vercel` (it uses their own `vercel`
+  CLI): the project, a `web` service, the production variables (names only) and a cron service per
+  `vercel.json` cron. Then `shipo up --dry-run` and `shipo up`; domains last.
 - If the CLI says a newer version is out, ask the user to run `shipo upgrade` before working around a missing
   option: the option is probably in the new version.
 - Before a first `shipo up`, check what would be sent with `shipo up --dry-run` (keys and `.env` files are left

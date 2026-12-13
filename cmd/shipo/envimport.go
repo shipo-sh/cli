@@ -150,8 +150,19 @@ func envImport(c *client, path string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
+	names, skipped, err := sendEnv(c, path, env, order, keepAll)
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	printImported(names, skipped)
+	fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
+	return nil
+}
+
+// sendEnv sets the variables in one change, the previous host's own left out (unless keepAll).
+// It returns the names sent and the names left out, never a value.
+func sendEnv(c *client, path string, env map[string]string, order []string, keepAll bool) (names, skipped []string, err error) {
 	patch := map[string]*string{}
-	var skipped []string
 	for _, k := range order {
 		if !keepAll && isPlatformVar(k) {
 			skipped = append(skipped, k)
@@ -161,21 +172,21 @@ func envImport(c *client, path string, args []string) error {
 		patch[k] = &v
 	}
 	if len(patch) == 0 {
-		return fmt.Errorf("%s: no variable to import", file)
+		return nil, skipped, errors.New("no variable to import")
 	}
-	var out map[string]string
-	if err := c.do("PATCH", path, patch, &out); err != nil {
-		return err
+	if err := c.do("PATCH", path, patch, nil); err != nil {
+		return nil, skipped, err
 	}
-	names := make([]string, 0, len(patch))
 	for k := range patch {
 		names = append(names, k)
 	}
 	sort.Strings(names)
+	return names, skipped, nil
+}
+
+func printImported(names, skipped []string) {
 	fmt.Printf("imported %d variables (values not shown):\n  %s\n", len(names), strings.Join(names, "\n  "))
 	if len(skipped) > 0 {
-		fmt.Printf("left out %d variables of the previous host (--all keeps them): %s\n", len(skipped), strings.Join(skipped, ", "))
+		fmt.Printf("left out %d variables of the previous host: %s\n", len(skipped), strings.Join(skipped, ", "))
 	}
-	fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
-	return nil
 }
