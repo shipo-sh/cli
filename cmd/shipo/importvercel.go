@@ -9,17 +9,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 )
 
-// importCmd moves a project from another host. Vercel only, for now.
+// importCmd moves a project from another host, in its folder.
 func importCmd(args []string) error {
-	if len(args) == 0 || args[0] != "vercel" {
-		return errors.New("usage: shipo import vercel [--project NAME] [--env production|preview] [--no-env]   (in the project's folder)")
+	if len(args) == 0 {
+		return errors.New("usage: shipo import vercel|heroku|railway|scalingo|clever [--project P] [--no-env]   (in the project's folder)")
 	}
-	return importVercel(args[1:])
+	if args[0] == "vercel" {
+		return importVercel(args[1:])
+	}
+	return importHost(args[0], args[1:])
 }
 
 // vercelConfig is what shipo reads of vercel.json.
@@ -111,105 +113,14 @@ func importVercel(args []string) error {
 		}
 	}
 
-	// A folder already linked (shipo init): its project and service, no second one.
-	var p project
-	var web service
-	c, l, err := linked()
-	if err == nil && !nameSet(fs, "project") {
-		p, web = project{Slug: l.Project}, service{ID: l.ServiceID, Slug: l.Service}
-	} else {
-		if c, err = newClient(); err != nil {
-			return err
-		}
-		if p, err = ensureProject(c, *name); err != nil {
-			return err
-		}
-		if web, err = ensureService(c, p.Slug, map[string]any{"name": "web", "kind": "web"}); err != nil {
-			return err
-		}
-		if err := saveLink(link{Project: p.Slug, Service: web.Slug, ServiceID: web.ID, Workspace: c.workspace}); err != nil {
-			return err
-		}
-	}
-	fmt.Printf("✓ %s/%s, linked to this folder\n", p.Slug, web.Slug)
-	// Vercel never gives back its Sensitive variables: their stand-ins are left out, to be set by hand.
-	var missing []string
-	if bad := placeholders(env, order); len(bad) > 0 {
-		missing = bad
-		kept := order[:0:0]
-		for _, k := range order {
-			if !slices.Contains(bad, k) {
-				kept = append(kept, k)
-			}
-		}
-		order = kept
-	}
-	if len(order) > 0 {
-		names, skipped, err := sendEnv(c, "/v1/services/"+web.ID+"/env", env, order, false)
-		if err != nil {
-			return err
-		}
-		printImported(names, skipped)
-	}
-	webHas := map[string]bool{}
-	for _, k := range order {
-		webHas[k] = !isPlatformVar(k)
-	}
-	if len(missing) > 0 {
-		fmt.Printf("\n%d variables are not given back by Vercel (Sensitive) or empty:\n", len(missing))
-		typed := askSecrets(missing)
-		if len(typed) > 0 {
-			patch := map[string]*string{}
-			for k, v := range typed {
-				patch[k] = &v
-				webHas[k] = true
-			}
-			if err := c.do("PATCH", "/v1/services/"+web.ID+"/env", patch, nil); err != nil {
-				return err
-			}
-			fmt.Printf("✓ %d set (values not shown)\n", len(typed))
-		}
-		for _, k := range missing {
-			if !webHas[k] {
-				fmt.Printf("  still to set: shipo env set %s=…\n", k)
-			}
-		}
-	}
-
+	plan := importPlan{host: "Vercel", env: env, order: order}
 	for _, cr := range vc.Crons {
-		svcName := cronServiceName(cr.Path)
-		svc, err := ensureService(c, p.Slug, map[string]any{"name": svcName, "kind": "cron", "schedule": cr.Schedule})
-		if err != nil {
-			return fmt.Errorf("cron %s: %w", cr.Path, err)
-		}
-		if err := c.do("PATCH", "/v1/services/"+svc.ID, map[string]string{"schedule": cr.Schedule}, nil); err != nil {
-			return fmt.Errorf("cron %s: %w", cr.Path, err) // it existed: the schedule of vercel.json
-		}
-		if err := setupHTTPCron(c, svc, "${{"+web.Slug+".URL}}"+cr.Path); err != nil {
-			return fmt.Errorf("cron %s: %w", cr.Path, err)
-		}
-		if webHas["CRON_SECRET"] { // a reference to a variable web lacks would fail the deployment
-			ref := "${{" + web.Slug + ".CRON_SECRET}}"
-			if err := c.do("PATCH", "/v1/services/"+svc.ID+"/env", map[string]*string{"CRON_SECRET": &ref}, nil); err != nil {
-				return err
-			}
-		}
-		fmt.Printf("✓ cron %s: %s calls %s (UTC, like Vercel)\n", svc.Slug, cr.Schedule, cr.Path)
-	}
-	if len(vc.Crons) > 0 {
-		if !webHas["CRON_SECRET"] {
-			fmt.Println("  web has no CRON_SECRET: the cron jobs call without Authorization. If the routes check one:")
-			fmt.Println("  shipo env --shared set CRON_SECRET=…, then on web and on each cron job CRON_SECRET=${{shared.CRON_SECRET}}")
-		}
+		plan.httpCrons = append(plan.httpCrons, httpCron{path: cr.Path, schedule: cr.Schedule})
 	}
 	if len(vc.other) > 0 {
-		fmt.Printf("\nnot moved from vercel.json: %s (redirects and headers belong in the app, e.g. next.config)\n", strings.Join(vc.other, ", "))
+		plan.notes = append(plan.notes, "not moved from vercel.json: "+strings.Join(vc.other, ", ")+" (redirects and headers belong in the app, e.g. next.config)")
 	}
-	fmt.Println("\nnext:")
-	fmt.Println("  shipo up --dry-run      what would be sent")
-	fmt.Println("  shipo up                build and deploy; the cron jobs call the new version")
-	fmt.Println("  shipo domain add …      your domains, once it works on its Shipo address")
-	return nil
+	return applyImport(plan, *name, nameSet(fs, "project"))
 }
 
 // vercelEnvPull runs the user's own vercel CLI into a private temporary file, read then removed.

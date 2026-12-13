@@ -30,8 +30,9 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
        [--cron "*/5 * * * *" --http URL] …a cron job that only calls a URL, with Bearer CRON_SECRET (the shared
                                          one, or the folder's service's); --http and --image-from keep the folder's link
        [--no-link]                       …and leave this folder linked where it is
-  shipo import vercel [--project P]      from a Vercel project's folder: project, web service, variables
-                                        (names shown, values never), vercel.json crons; then shipo up
+  shipo import vercel|heroku|railway|scalingo|clever   in the app's folder, through that host's own CLI:
+       [--project P] [--app APP]         project, web service, variables (names shown, values never),
+                                         Procfile processes and cron jobs (on web's image); then shipo up
   shipo template list                   ready-made apps (n8n, Metabase, WordPress…)
   shipo template deploy n8n --project P deploy one, with its database and volume
   shipo up [--dry-run]                  build and deploy this folder (--dry-run: list what would be sent)

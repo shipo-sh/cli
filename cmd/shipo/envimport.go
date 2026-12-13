@@ -129,9 +129,13 @@ func placeholders(env map[string]string, order []string) []string {
 
 // platformVars are the variables a host sets for itself: copied over, they would make the app
 // believe it still runs there (Vercel's VERCEL_*, Heroku's DYNO, Railway's RAILWAY_*…).
-var platformVars = []string{"VERCEL_", "NX_DAEMON", "TURBO_", "RAILWAY_", "RENDER_", "DYNO", "HEROKU_", "FLY_", "NETLIFY_"}
+var platformVars = []string{"VERCEL_", "NX_DAEMON", "TURBO_", "RAILWAY_", "RENDER_", "DYNO", "HEROKU_", "FLY_", "NETLIFY_",
+	"SCALINGO_", "CC_"} // and PORT: Shipo gives each service its own
 
 func isPlatformVar(k string) bool {
+	if k == "PORT" {
+		return true
+	}
 	for _, p := range platformVars {
 		if strings.HasPrefix(k, p) || k == strings.TrimSuffix(p, "_") {
 			return true
