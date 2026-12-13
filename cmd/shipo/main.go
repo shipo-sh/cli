@@ -47,6 +47,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo logs --build [DEPLOYMENT] [-f]  a build's logs (the latest deployment's), to read again
   shipo metrics [--since 6h] [--db NAME]  CPU, memory, network, requests, errors, latency
   shipo ssh [-- CMD…]                   a shell (or a command) in a running instance
+  shipo project rm NAME --yes           delete a project: all of it stops (restorable for 7 days)
   shipo environment [list]              the project's environments (production, staging…)
   shipo environment new staging         a copy of production: services, settings, variables,
        [--from ENV] [--branch staging]   volumes and databases (empty), same versions deployed
@@ -183,6 +184,8 @@ func main() {
 		err = invitationsCmd(args)
 	case "ssh", "shell":
 		err = sshCmd(args)
+	case "project", "projects":
+		err = projectCmd(args)
 	case "environment", "environments":
 		err = environmentCmd(args)
 	case "service", "services":
