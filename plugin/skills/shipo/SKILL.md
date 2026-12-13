@@ -35,6 +35,10 @@ European servers. You act with an **agent key**: the user stays in control.
   `shipo up`; domains last. The data stays in the old database (DATABASE_URL still points at it) until
   `shipo db add postgres --copy-from web.DATABASE_URL` (or `add_database`, then `import_database`, which waits for
   the user's approval): a copy in one transaction, linked only once it holds the data.
+- A custom domain: `add_domain` (or `shipo domain add HOST`), then `connect_domain`: it names the user's DNS
+  provider, the page where its records are edited and, when the provider offers it (Cloudflare, IONOS…), a link
+  that adds the records in one click. Give the user that link or the records; they act on their provider's site.
+  In their terminal, `shipo domain connect HOST` does it all and opens the link.
 - If the CLI says a newer version is out, ask the user to run `shipo upgrade` before working around a missing
   option: the option is probably in the new version.
 - Before a first `shipo up`, check what would be sent with `shipo up --dry-run` (keys and `.env` files are left
@@ -46,7 +50,7 @@ European servers. You act with an **agent key**: the user stays in control.
 2. Local code: in the project folder, run the CLI (with `SHIPO_TOKEN` set to your agent key):
    `shipo init <project> --service <name>` once, then `shipo up`. It builds with or without a Dockerfile.
    A GitHub repository: `connect_git` and every push deploys (a preview per pull request).
-   A known app (n8n, Uptime Kuma, Vaultwarden, Metabase, Open WebUI, Directus, WordPress): `list_templates` then
+   A known app (n8n, Supabase, Uptime Kuma, Vaultwarden, Metabase, Directus, WordPress… `list_templates`): then
    `deploy_template` (or `shipo template deploy n8n --project P`): its database, variables and volume come with it;
    it starts private (most make the first visitor the admin): give the user its `accessUrl` (or
    `access_link`, `shipo service open NAME`), never open it yourself, and once they have set it up make it

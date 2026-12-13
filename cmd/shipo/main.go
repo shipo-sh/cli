@@ -82,6 +82,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo volume add /data [--size GB]    a disk kept across deploys (list, resize, set, detach, attach, wipe, rm, trash, restore)
   shipo bucket add files                an S3 bucket (ls, cp, rm, public, private, delete)
   shipo domain add www.example.tn       your own domain, with HTTPS (list, rm)
+  shipo domain connect www.example.tn   the same; your DNS provider adds the records when it can (Cloudflare, IONOS…)
   shipo git connect OWNER/REPO          deploy on every push, a preview per pull request
        [--branch main] [--dir apps/web]  (disconnect to stop)
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
