@@ -181,8 +181,34 @@ func planRailway(noEnv bool) (importPlan, error) {
 			return p, err2
 		}
 	}
+	p.notes = append(p.notes, railwayPrivate(p.env)...)
 	p.notes = append(p.notes, "a Railway project's other services are imported from their own folders, one by one")
 	return p, nil
+}
+
+// railwayPrivate: Railway's DATABASE_URL (REDIS_URL…) is on its private network (*.railway.internal),
+// out of reach from anywhere else. Its public twin (DATABASE_PUBLIC_URL) takes its place, so the
+// app keeps working, and the data can be copied from it.
+func railwayPrivate(env map[string]string) []string {
+	var notes []string
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !strings.Contains(env[k], ".railway.internal") {
+			continue
+		}
+		public := strings.TrimSuffix(k, "_URL") + "_PUBLIC_URL"
+		if pv, ok := env[public]; ok && pv != "" && !strings.Contains(pv, ".railway.internal") {
+			env[k] = pv
+			notes = append(notes, k+" was on Railway's private network: it takes "+public+"'s value (Railway's public address)")
+		} else {
+			notes = append(notes, k+" points at Railway's private network, out of reach from Shipo: give it a public address (Railway: the service's Networking, TCP proxy)")
+		}
+	}
+	return notes
 }
 
 // planScalingo: scalingo env, the Procfile, cron.json.

@@ -85,3 +85,16 @@ func TestImportHeroku(t *testing.T) {
 		t.Errorf("worker variables: %s", wenv)
 	}
 }
+
+func TestRailwayPrivate(t *testing.T) {
+	env := map[string]string{
+		"DATABASE_URL":        "postgresql://u:p@postgres.railway.internal:5432/railway",
+		"DATABASE_PUBLIC_URL": "postgresql://u:p@trolley.proxy.rlwy.net:41234/railway",
+		"REDIS_URL":           "redis://default:p@redis.railway.internal:6379",
+		"API_URL":             "https://example.com",
+	}
+	notes := railwayPrivate(env)
+	if env["DATABASE_URL"] != env["DATABASE_PUBLIC_URL"] || len(notes) != 2 || !strings.Contains(notes[1], "REDIS_URL") {
+		t.Fatalf("%v %v", env, notes)
+	}
+}
