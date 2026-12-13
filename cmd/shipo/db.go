@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -39,7 +40,11 @@ const dbUsage = `usage:
   shipo db backups NAME  its backups and the window a restore can target
   shipo db backup NAME   take a full backup now
   shipo db restore NAME [--to 2026-12-01T10:30:00Z] [--name NEW]
-                         create a NEW database from NAME's backups (the original is not touched)`
+                         create a NEW database from NAME's backups (the original is not touched)
+  shipo db import NAME [--from web.DATABASE_URL]
+                         copy the Postgres at that variable's URL into NAME, replacing its data
+  shipo db add postgres --copy-from web.DATABASE_URL
+                         a new database holding a copy of the old one, linked once the copy is done`
 
 func dbCmd(args []string) error {
 	if len(args) == 0 {
@@ -68,6 +73,8 @@ func dbCmd(args []string) error {
 		return dbBackupNow(args[1:])
 	case "restore":
 		return dbRestore(args[1:])
+	case "import":
+		return dbImportCmd(args[1:])
 	}
 	return errors.New(dbUsage)
 }
@@ -78,6 +85,7 @@ func dbAdd(args []string) error {
 	instances := fs.Int("instances", 1, "1, or 2-3 for automatic failover")
 	storage := fs.Int("storage", 1, "disk size in GB")
 	envVar := fs.String("var", "", "variable that receives the connection string (default DATABASE_URL, REDIS_URL for redis)")
+	copyFrom := fs.String("copy-from", "", "copy another Postgres into it first, from a service's variable (e.g. web.DATABASE_URL)")
 	fs.Parse(reorder(fs, args))
 	engine := fs.Arg(0)
 	if fs.NArg() != 1 || (engine != "postgres" && engine != "mysql" && engine != "redis") {
@@ -102,7 +110,69 @@ func dbAdd(args []string) error {
 	if err := waitDatabase(c, d.ID); err != nil {
 		return err
 	}
+	// The copy comes before the link: the app keeps its old database until the new one holds the data.
+	if *copyFrom != "" {
+		if err := dbImport(c, d.ID, d.Slug, *copyFrom); err != nil {
+			return fmt.Errorf("%w\n  %s is created but not linked: the app still uses its old database. Again: shipo db import %s --from %s", err, d.Slug, d.Slug, *copyFrom)
+		}
+	}
 	return linkAndRedeploy(c, l, d.ID, d.Slug, *envVar)
+}
+
+// dbImportCmd: shipo db import NAME --from web.DATABASE_URL
+func dbImportCmd(args []string) error {
+	fs := flag.NewFlagSet("db import", flag.ExitOnError)
+	from := fs.String("from", "", "the service's variable holding the source's postgres:// URL (default: this folder's service's DATABASE_URL)")
+	fs.Parse(reorder(fs, args))
+	if fs.NArg() != 1 {
+		return errors.New("usage: shipo db import NAME [--from SERVICE.VAR]   (copies that Postgres into NAME, replacing its data)")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	if *from == "" {
+		*from = l.Service + ".DATABASE_URL"
+	}
+	d, err := findDatabase(c, l, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	return dbImport(c, d.ID, d.Slug, *from)
+}
+
+// dbImport copies the Postgres whose URL a service's variable holds into a Shipo database, and
+// waits for the end. The URL is read by Shipo: it never goes through this terminal.
+func dbImport(c *client, dbID, dbSlug, from string) error {
+	fmt.Printf("→ copying %s into %s (its data is replaced; writes to the old one from now on are not copied) ", from, dbSlug)
+	if err := c.do("POST", "/v1/databases/"+dbID+"/import", map[string]string{"fromVariable": from}, nil); err != nil {
+		fmt.Println()
+		return err
+	}
+	for {
+		time.Sleep(3 * time.Second)
+		var st struct{ Status, Log string }
+		if err := c.do("GET", "/v1/databases/"+dbID+"/import", nil, &st); err != nil {
+			fmt.Println()
+			return err
+		}
+		switch st.Status {
+		case "succeeded":
+			fmt.Println()
+			for _, line := range strings.Split(strings.TrimSpace(st.Log), "\n") {
+				fmt.Println("  │ " + line)
+			}
+			fmt.Printf("✓ %s holds the copy\n", dbSlug)
+			return nil
+		case "failed", "none":
+			fmt.Println()
+			for _, line := range strings.Split(strings.TrimSpace(st.Log), "\n") {
+				fmt.Println("  │ " + line)
+			}
+			return errors.New("the copy failed: nothing was kept (it runs in one transaction)")
+		}
+		fmt.Print(".")
+	}
 }
 
 func waitDatabase(c *client, id string) error {

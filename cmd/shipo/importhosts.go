@@ -387,7 +387,8 @@ func applyImport(plan importPlan, name string, nameGiven bool) error {
 		}
 	}
 	if webHas["DATABASE_URL"] && plan.host != "Vercel" {
-		plan.notes = append(plan.notes, "DATABASE_URL still points at the "+plan.host+" database: the app works with it until you move the data")
+		plan.notes = append(plan.notes, "DATABASE_URL still points at the "+plan.host+" database: the app works with it. Once deployed, move the data "+
+			"(at a quiet time: what is written meanwhile is not copied): shipo db add postgres --copy-from "+web.Slug+".DATABASE_URL")
 	}
 
 	// Each other process and cron job runs web's image, with web's variables by reference.

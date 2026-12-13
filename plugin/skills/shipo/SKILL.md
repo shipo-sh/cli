@@ -32,7 +32,9 @@ European servers. You act with an **agent key**: the user stays in control.
 - Moving a project from Vercel, Heroku, Railway, Scalingo or Clever Cloud: in its folder, ask the user to run
   `shipo import <host>` (it uses their own CLI of that host): the project, a `web` service, the variables (names
   only), the Procfile's other processes and the cron jobs (they run web's image). Then `shipo up --dry-run` and
-  `shipo up`; domains last. The database's data is not copied: DATABASE_URL still points at the old one.
+  `shipo up`; domains last. The data stays in the old database (DATABASE_URL still points at it) until
+  `shipo db add postgres --copy-from web.DATABASE_URL` (or `add_database`, then `import_database`, which waits for
+  the user's approval): a copy in one transaction, linked only once it holds the data.
 - If the CLI says a newer version is out, ask the user to run `shipo upgrade` before working around a missing
   option: the option is probably in the new version.
 - Before a first `shipo up`, check what would be sent with `shipo up --dry-run` (keys and `.env` files are left
