@@ -77,6 +77,11 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
                                         cpu, memory, schedule (applied by each build)
   shipo events [-n 50]                  what happened: deploys, crashes, failed cron runs
   shipo notify add URL [--events …]     send them to Slack, Discord or any webhook (list, test, rm)
+  shipo notify add --email ADDRESS      … to an e-mail address (confirmed first unless a member's)
+  shipo notify add --telegram           … to a Telegram chat or group (a link to open, then Start)
+                                        --events: deploy.live, deploy.failed, service.crashed, cron.failed,
+                                        service.scaled, approval.requested, volume.full, volume.grown,
+                                        service.down, service.up, service.errors, service.slow, alerts.paused
   shipo usage [--from 2026-12-01]       what the project used this month
   shipo run                             run a cron service now, outside its schedule
   shipo volume add /data [--size GB]    a disk kept across deploys (list, resize, set, detach, attach, wipe, rm, trash, restore)
