@@ -56,6 +56,12 @@ European servers. You act with an **agent key**: the user stays in control.
    `access_link`, `shipo service open NAME`), never open it yourself, and once they have set it up make it
    public (`update_service` with `{"private": false}`, or `shipo service public NAME`).
    Any other ready-made image: `deploy_image`.
+   A Docker Compose file (`compose.yaml`, `docker-compose.yml`) of ready-made images: first
+   `shipo up -f compose.yaml --dry-run` (or `--project P` outside a linked folder): it prints the plan, makes
+   nothing: services and their addresses, Postgres/MySQL/Redis images turned into managed databases, volumes,
+   variables rewritten to references (`${{db.URL}}`), notes and **warnings**. Show the user the plan and the
+   warnings, then apply with `shipo up -f compose.yaml --yes`. `build:`, `env_file` and bind mounts are refused:
+   the error says what to do instead (deploy that folder with `shipo up`, set the variables with `shipo env`).
 3. Settings live best in a `shipo.toml` next to the code, applied by each build:
    ```toml
    [deploy]

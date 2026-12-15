@@ -36,6 +36,9 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo template list                   ready-made apps (n8n, Metabase, WordPress…)
   shipo template deploy n8n --project P deploy one, with its database and volume
   shipo up [--dry-run]                  build and deploy this folder (--dry-run: list what would be sent)
+  shipo up -f compose.yaml --dry-run    the plan for a Docker Compose file: services, managed databases,
+                                        volumes, variables rewritten, warnings; nothing made
+  shipo up -f compose.yaml [--yes]      then deploy it (asks first; --yes for agents and CI) [--project P]
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments
   shipo service [list] | rm NAME        the project's services; rm deletes one (databases stay)
@@ -423,8 +426,30 @@ func up(args []string) error {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
 	detach := fs.Bool("detach", false, "do not wait for the deployment")
 	image := fs.String("image", "", "deploy this ready-made image instead of the folder (e.g. n8nio/n8n:latest)")
-	dryRun := fs.Bool("dry-run", false, "list the files that would be sent, send nothing")
-	fs.Parse(args)
+	dryRun := fs.Bool("dry-run", false, "list the files that would be sent, send nothing (with -f: show the compose plan, make nothing)")
+	file := fs.String("f", "", "deploy this Docker Compose file's services and databases (compose.yaml), not the folder")
+	project := fs.String("project", "", "with -f: the project (default: this folder's)")
+	yes := fs.Bool("yes", false, "with -f: deploy without asking (agents, CI)")
+	fs.Parse(reorder(fs, args))
+	if *file != "" {
+		c, p, err := composeProject(*project)
+		if err != nil {
+			return err
+		}
+		var ask func(string) bool
+		if isTerminal() {
+			ask = askYesNo
+		}
+		return composeUp(os.Stdout, c, p, *file, *dryRun, *yes, ask)
+	}
+	if *project != "" || *yes {
+		return errors.New("--project and --yes go with -f FILE (a compose file); shipo up deploys this folder's linked service")
+	}
+	if *image == "" {
+		if f := composeHint("."); f != "" {
+			fmt.Printf("  no Dockerfile or app here, but a %s: to deploy its services, shipo up -f %s --dry-run, then shipo up -f %s\n", f, f, f)
+		}
+	}
 	if *dryRun {
 		p, err := pack(".")
 		if err != nil {
