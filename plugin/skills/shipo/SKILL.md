@@ -5,7 +5,7 @@ description: Deploy, run and fix apps and databases on Shipo (shipo.sh). Use whe
 
 # Shipping with Shipo
 
-Shipo hosts web services, workers, cron jobs and managed databases (Postgres with backups, MySQL, Redis) on
+Shipo hosts web services, workers, cron jobs and managed databases (Postgres, MySQL, Redis, all backed up) on
 European servers. You act with an **agent key**: the user stays in control.
 
 ## What you can and cannot do

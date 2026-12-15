@@ -4,6 +4,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 )
@@ -36,11 +38,14 @@ const dbUsage = `usage:
   shipo db list          the project's databases and what this service receives
   shipo db link NAME [--var VAR]   give an existing database to this service
   shipo db unlink NAME
-  shipo db rm NAME --yes delete a database and all its data
-  shipo db backups NAME  its backups and the window a restore can target
+  shipo db rm NAME --yes delete a database and all its data (a last backup is kept 30 days)
+  shipo db backups NAME  its backups, and for Postgres the window a restore can target
   shipo db backup NAME   take a full backup now
   shipo db restore NAME [--to 2026-12-01T10:30:00Z] [--name NEW]
-                         create a NEW database from NAME's backups (the original is not touched)
+                         Postgres: create a NEW database from NAME as it was at that time
+  shipo db restore NAME [--backup BACKUP] [--name NEW]
+                         MySQL, Redis: create a NEW database from one backup (default: the latest)
+                         the original is never touched
   shipo db import NAME [--from web.DATABASE_URL]
                          copy the Postgres at that variable's URL into NAME, replacing its data
   shipo db add postgres --copy-from web.DATABASE_URL
@@ -307,11 +312,7 @@ func dbRemove(args []string) error {
 		return err
 	}
 	if !*yes {
-		keep := "MySQL and Valkey databases are not backed up: their data is lost"
-		if d.Engine == "postgres" {
-			keep = "a last backup of a Postgres database is taken first and kept"
-		}
-		return fmt.Errorf("this deletes %s and all its data (%s): run again with --yes", d.Slug, keep)
+		return fmt.Errorf("this deletes %s and all its data (a last backup is taken first and kept 30 days): run again with --yes", d.Slug)
 	}
 	if err := c.do("DELETE", "/v1/databases/"+d.ID, nil, nil); err != nil {
 		return err
@@ -322,12 +323,18 @@ func dbRemove(args []string) error {
 
 type backupStatus struct {
 	Enabled bool `json:"enabled"`
+	// Method: "snapshot" for MySQL and Redis (disk backups, restored one by one); otherwise
+	// Postgres's continuous archiving, restorable to any time in the window.
+	Method  string `json:"method"`
 	Backups []struct {
 		Name      string     `json:"name"`
 		Phase     string     `json:"phase"`
 		StartedAt *time.Time `json:"startedAt"`
 		StoppedAt *time.Time `json:"stoppedAt"`
 		Error     string     `json:"error"`
+		Kind      string     `json:"kind"` // snapshot only: daily or manual
+		SizeBytes *int64     `json:"sizeBytes"`
+		ExpiresAt *time.Time `json:"expiresAt"`
 	} `json:"backups"`
 	FirstRecoverabilityPoint *time.Time `json:"firstRecoverabilityPoint"`
 	LastSuccessfulBackup     *time.Time `json:"lastSuccessfulBackup"`
@@ -349,14 +356,23 @@ func dbBackups(args []string) error {
 	if err := c.do("GET", "/v1/databases/"+d.ID+"/backups", nil, &st); err != nil {
 		return err
 	}
+	printBackups(os.Stdout, d.Slug, st)
+	return nil
+}
+
+func printBackups(w io.Writer, slug string, st backupStatus) {
 	if !st.Enabled {
-		fmt.Println("backups are not configured on this platform")
-		return nil
+		fmt.Fprintln(w, "backups are not configured on this platform")
+		return
+	}
+	if st.Method == "snapshot" {
+		printSnapshots(w, slug, st)
+		return
 	}
 	if st.FirstRecoverabilityPoint != nil {
-		fmt.Printf("restorable from %s to now (continuous WAL archiving)\n\n", st.FirstRecoverabilityPoint.Local().Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(w, "restorable from %s to now (continuous WAL archiving)\n\n", st.FirstRecoverabilityPoint.Local().Format("2006-01-02 15:04:05"))
 	} else {
-		fmt.Print("no restore point yet: the first backup is still running\n\n")
+		fmt.Fprint(w, "no restore point yet: the first backup is still running\n\n")
 	}
 	for _, b := range st.Backups {
 		when := "-"
@@ -369,9 +385,34 @@ func dbBackups(args []string) error {
 		if b.Error != "" {
 			line += "  " + truncate(b.Error, 80)
 		}
-		fmt.Println(line)
+		fmt.Fprintln(w, line)
 	}
-	return nil
+}
+
+// printSnapshots lists the disk backups of a MySQL or Redis database: each one is restored whole,
+// there is no point in time between them.
+func printSnapshots(w io.Writer, slug string, st backupStatus) {
+	if len(st.Backups) == 0 {
+		fmt.Fprintf(w, "no backup yet: one is taken every day, or now with shipo db backup %s\n", slug)
+		return
+	}
+	fmt.Fprintf(w, "disk backups, each restored whole: shipo db restore %s --backup BACKUP (default: the latest)\n\n", slug)
+	for _, b := range st.Backups {
+		taken, size, kept := "-", "", "kept until deleted"
+		if b.StartedAt != nil {
+			taken = b.StartedAt.Local().Format("2006-01-02 15:04")
+		}
+		if b.SizeBytes != nil {
+			size = humanBytes(int(*b.SizeBytes))
+		}
+		if b.ExpiresAt != nil {
+			kept = "kept until " + b.ExpiresAt.Local().Format("2006-01-02")
+		}
+		if b.Error != "" {
+			kept = truncate(b.Error, 80)
+		}
+		fmt.Fprintf(w, "%-20s %-7s %-10s %s  %9s  %s\n", b.Name, b.Kind, b.Phase, taken, size, kept)
+	}
 }
 
 func dbBackupNow(args []string) error {
@@ -396,11 +437,12 @@ func dbBackupNow(args []string) error {
 
 func dbRestore(args []string) error {
 	fs := flag.NewFlagSet("db restore", flag.ExitOnError)
-	to := fs.String("to", "", "point in time, RFC 3339 (default: as late as the backups reach)")
+	to := fs.String("to", "", "Postgres: point in time, RFC 3339 (default: as late as the backups reach)")
+	backup := fs.String("backup", "", "MySQL, Redis: the backup to restore, from shipo db backups NAME (default: the latest)")
 	name := fs.String("name", "", "name of the new database")
 	fs.Parse(reorder(fs, args))
 	if fs.NArg() != 1 {
-		return errors.New("usage: shipo db restore NAME [--to TIME] [--name NEW]")
+		return errors.New("usage: shipo db restore NAME [--to TIME | --backup BACKUP] [--name NEW]")
 	}
 	c, l, err := linked()
 	if err != nil {
@@ -410,7 +452,13 @@ func dbRestore(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkRestoreFlags(from, *to, *backup); err != nil {
+		return err
+	}
 	body := map[string]any{"name": *name}
+	if *backup != "" {
+		body["backup"] = *backup
+	}
 	if *to != "" {
 		t, err := time.Parse(time.RFC3339, *to)
 		if err != nil {
@@ -422,11 +470,30 @@ func dbRestore(args []string) error {
 	if err := c.do("POST", "/v1/databases/"+from.ID+"/restore", body, &d); err != nil {
 		return err
 	}
-	fmt.Printf("→ restoring %s into a new database %s ", from.Slug, d.Slug)
+	what := from.Slug
+	if *backup != "" {
+		what = "backup " + *backup + " of " + from.Slug
+	}
+	fmt.Printf("→ restoring %s into a new database %s ", what, d.Slug)
 	if err := waitDatabase(c, d.ID); err != nil {
 		return err
 	}
 	fmt.Printf("  %s is untouched. To switch this service to the restored data:\n  shipo db unlink %s && shipo db link %s\n", from.Slug, from.Slug, d.Slug)
+	return nil
+}
+
+// checkRestoreFlags refuses, before asking the API, what the engine cannot do: Postgres restores a
+// point in time, MySQL and Redis one disk backup.
+func checkRestoreFlags(d database, to, backup string) error {
+	if d.Engine == "postgres" {
+		if backup != "" {
+			return fmt.Errorf("Postgres restores a point in time, not a backup: use --to TIME (or nothing for the latest), see shipo db backups %s", d.Slug)
+		}
+		return nil
+	}
+	if to != "" {
+		return fmt.Errorf("MySQL and Redis restore a backup, not a point in time: use --backup, see shipo db backups %s", d.Slug)
+	}
 	return nil
 }
 
