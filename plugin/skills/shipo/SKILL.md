@@ -28,6 +28,10 @@ European servers. You act with an **agent key**: the user stays in control.
   of its own, `shipo db user add reporting --readonly [DB]` (waits until ready), then
   `shipo env set DATABASE_URL='${{<db>.users.reporting.URL}}'`. `shipo db user list|credentials|rotate|rm`;
   an account still referenced by a variable cannot be deleted (the error names the variables).
+- A bucket reaches a service once linked: `shipo bucket link media [--service api]` gives it `S3_ENDPOINT`,
+  `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` on its next deploy; a second bucket on
+  the same service needs `--prefix MEDIA_` (`MEDIA_S3_BUCKET`…). `shipo bucket ls` shows who is linked;
+  `shipo bucket unlink media --service api` takes them back.
 - Everything you do is written in the project's journal under your key's name.
 - An agent key works in the workspace it was made in (the user's own, or a team's they belong to). Inviting,
   removing members and changing roles (`shipo members`) are the person's: do not try them with a key.

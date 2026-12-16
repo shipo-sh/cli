@@ -25,6 +25,11 @@ shipo bucket upload | download …          the same as cp, in that direction
 shipo bucket rm BUCKET/KEY                delete a file
 shipo bucket rm BUCKET/PREFIX/ -r --yes   delete everything under a prefix
 shipo bucket public | private BUCKET      who can read its files (public: anyone with the URL)
+shipo bucket link BUCKET [--prefix MEDIA_] [--service NAME]
+                                          give a service the bucket's S3_* variables (MEDIA_S3_BUCKET…
+                                          with --prefix: needed when a service has two buckets);
+                                          default: this folder's service; applied on the next deploy
+shipo bucket unlink BUCKET [--service NAME]
 shipo bucket delete BUCKET --yes          delete the bucket and all its files
 BUCKET is a bucket's name or id in this project.`
 
@@ -122,6 +127,15 @@ func bucketCmd(args []string) error {
 			fmt.Printf("✓ %s is private: only its key (S3_* variables) and you can read it\n", bk.Name)
 		}
 		return nil
+	case "link", "unlink":
+		fs := flag.NewFlagSet("bucket "+args[0], flag.ExitOnError)
+		prefix := fs.String("prefix", "", "before each variable: MEDIA_ gives MEDIA_S3_BUCKET…")
+		svcName := fs.String("service", "", "the service (default: this folder's)")
+		fs.Parse(reorder(fs, args[1:]))
+		if fs.NArg() != 1 || (args[0] == "unlink" && *prefix != "") {
+			return fmt.Errorf("usage: shipo bucket %s BUCKET [--prefix MEDIA_] [--service NAME]", args[0])
+		}
+		return b.link(args[0] == "link", fs.Arg(0), *prefix, *svcName, l.ServiceID)
 	case "delete":
 		fs := flag.NewFlagSet("bucket delete", flag.ExitOnError)
 		yes := fs.Bool("yes", false, "confirm")
@@ -210,7 +224,8 @@ func (b *bucketCLI) add(name string, public bool) error {
 		who = "public"
 	}
 	fmt.Printf("✓ bucket %s (%s)\n", bk.Name, who)
-	fmt.Println("  give it to a service from the console (its S3_* variables), or: shipo bucket cp ./file " + bk.Name + "/")
+	fmt.Println("  give it to a service (its S3_* variables): shipo bucket link " + bk.Name + " [--service NAME] [--prefix MEDIA_]")
+	fmt.Println("  add files: shipo bucket cp ./file " + bk.Name + "/")
 	return nil
 }
 
@@ -222,6 +237,7 @@ func (b *bucketCLI) list() error {
 	if len(all) == 0 {
 		fmt.Println("no bucket: shipo bucket add files")
 	}
+	links := b.links()
 	for _, bk := range all {
 		who := "private"
 		if bk.Public {
@@ -235,7 +251,11 @@ func (b *bucketCLI) list() error {
 		if bk.Status != "ready" {
 			state = "  (" + bk.Status + ")"
 		}
-		fmt.Printf("%-20s %-8s%s%s\n", bk.Name, who, size, state)
+		linked := "  not linked: shipo bucket link " + bk.Name
+		if ls := links[bk.ID]; len(ls) > 0 {
+			linked = "  → " + strings.Join(ls, ", ")
+		}
+		fmt.Printf("%-20s %-8s%s%s%s\n", bk.Name, who, size, state, linked)
 	}
 	return nil
 }
@@ -511,4 +531,77 @@ func mimeType(name string) string {
 		return t
 	}
 	return "application/octet-stream"
+}
+
+// link gives a service a bucket's variables (or takes them back); they apply on its next deploy.
+func (b *bucketCLI) link(on bool, ref, prefix, svcName, folderService string) error {
+	bk, err := b.find(ref)
+	if err != nil {
+		return err
+	}
+	var svcs []service
+	if err := b.c.do("GET", "/v1/projects/"+url.PathEscape(b.project)+"/services", nil, &svcs); err != nil {
+		return err
+	}
+	var svc *service
+	for i := range svcs {
+		if (svcName != "" && (svcs[i].Slug == svcName || svcs[i].ID == svcName)) || (svcName == "" && svcs[i].ID == folderService) {
+			svc = &svcs[i]
+		}
+	}
+	if svc == nil {
+		names := make([]string, len(svcs))
+		for i, s := range svcs {
+			names[i] = s.Slug
+		}
+		if svcName == "" {
+			return fmt.Errorf("which service? --service NAME (%s)", strings.Join(names, ", "))
+		}
+		return fmt.Errorf("no service %s in %s (%s)", svcName, b.project, strings.Join(names, ", "))
+	}
+	path := "/v1/services/" + svc.ID + "/buckets/" + bk.ID
+	if !on {
+		if err := b.c.do("DELETE", path, nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("✓ %s no longer gets %s's variables, from its next deploy: shipo redeploy\n", svc.Slug, bk.Name)
+		return nil
+	}
+	if err := b.c.do("PUT", path, map[string]string{"prefix": prefix}, nil); err != nil {
+		return err
+	}
+	fmt.Printf("✓ %s gets %s's variables: %sS3_ENDPOINT, %sS3_REGION, %sS3_BUCKET, %sS3_ACCESS_KEY_ID, %sS3_SECRET_ACCESS_KEY\n",
+		svc.Slug, bk.Name, prefix, prefix, prefix, prefix, prefix)
+	fmt.Println("  from its next deploy: shipo redeploy")
+	return nil
+}
+
+type bucketLink struct {
+	Bucket    string `json:"bucket"`
+	BucketID  string `json:"bucketId"`
+	ServiceID string `json:"serviceId"`
+	Prefix    string `json:"prefix"`
+}
+
+// links: for each bucket id, the services it is linked to ("api", "worker (MEDIA_)").
+func (b *bucketCLI) links() map[string][]string {
+	var svcs []service
+	if b.c.do("GET", "/v1/projects/"+url.PathEscape(b.project)+"/services", nil, &svcs) != nil {
+		return nil
+	}
+	out := map[string][]string{}
+	for _, s := range svcs {
+		var ls []bucketLink
+		if b.c.do("GET", "/v1/services/"+s.ID+"/buckets", nil, &ls) != nil {
+			continue
+		}
+		for _, l := range ls {
+			name := s.Slug
+			if l.Prefix != "" {
+				name += " (" + l.Prefix + ")"
+			}
+			out[l.BucketID] = append(out[l.BucketID], name)
+		}
+	}
+	return out
 }

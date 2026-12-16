@@ -98,7 +98,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo usage [--from 2026-12-01]       what the project used this month
   shipo run                             run a cron service now, outside its schedule
   shipo volume add /data [--size GB]    a disk kept across deploys (list, resize, set, detach, attach, wipe, rm, trash, restore)
-  shipo bucket add files                an S3 bucket (ls, cp, rm, public, private, delete)
+  shipo bucket add files                an S3 bucket (ls, cp, rm, link, unlink, public, private, delete)
   shipo domain add www.example.tn       your own domain, with HTTPS (list, rm)
   shipo domain connect www.example.tn   the same; your DNS provider adds the records when it can (Cloudflare, IONOS…)
   shipo git connect OWNER/REPO          deploy on every push, a preview per pull request
