@@ -82,11 +82,14 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo set port=5678                   the port the app listens on (default 8080, given as $PORT)
   shipo set healthcheck=/health         live only once this path answers (empty: removed)
   shipo set predeploy="npm run migrate" run before each new version goes live (empty: removed)
+  shipo set timeout=8h                  cron: how long a run may last, 1m to 12h (also seconds; 0: the default 1h)
+  shipo set scratch=20GB                a temporary disk at /work ($SHIPO_SCRATCH_DIR) for downloads and unpacking,
+                                        1 to 50 GB, emptied at each run or restart (0: none)
   shipo set dockerfile=docker/web.Dockerfile context=apps/web   the Dockerfile to build with and the
                                         folder the build sees, from the source's root (empty: removed)
                                         all of these can live in a shipo.toml next to the code:
                                         [deploy] start, pre_deploy, healthcheck, port, replicas,
-                                        cpu, memory, schedule (applied by each build);
+                                        cpu, memory, schedule, timeout, scratch (applied by each build);
                                         [build] dockerfile = "docker/web.Dockerfile", context = "apps/web"
   shipo events [-n 50]                  what happened: deploys, crashes, failed cron runs
   shipo notify add URL [--events …]     send them to Slack, Discord or any webhook (list, test, rm)
@@ -101,6 +104,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo bucket add files                an S3 bucket (ls, cp, rm, link, unlink, public, private, delete)
   shipo domain add www.example.tn       your own domain, with HTTPS (list, rm)
   shipo domain connect www.example.tn   the same; your DNS provider adds the records when it can (Cloudflare, IONOS…)
+  shipo egress-ips                      the addresses Shipo's apps, cron jobs and imports come from, one per
+                                        line: allow them in an outside firewall (a database to copy, an API)
   shipo git connect OWNER/REPO          deploy on every push, a preview per pull request
        [--branch main] [--dir apps/web]  (disconnect to stop)
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
@@ -225,6 +230,8 @@ func main() {
 		err = domainCmd(args)
 	case "db":
 		err = dbCmd(args)
+	case "egress-ips", "egress":
+		err = egressCmd(args, os.Stdout, os.Stderr)
 	case "token":
 		// The token acts as the person (it approves, makes keys): printed only to a terminal, never
 		// into an agent's transcript or a pipe.
@@ -599,6 +606,12 @@ func status() error {
 	if svc.SleepAfter != nil {
 		fmt.Println(svc.sleep())
 	}
+	if svc.Kind == "cron" {
+		fmt.Println(svc.timeout())
+	}
+	if svc.ScratchGB != nil {
+		fmt.Println(svc.scratch())
+	}
 	if svc.GitRepo != nil {
 		dir := ""
 		if svc.RootDir != "" {
@@ -889,8 +902,20 @@ func setCmd(args []string) error {
 				return err
 			}
 			patch["memoryMb"] = mb
+		case k == "timeout":
+			secs, err := parseTimeout(v)
+			if err != nil {
+				return err
+			}
+			patch["timeoutSeconds"] = secs
+		case k == "scratch":
+			gb, err := parseScratch(v)
+			if err != nil {
+				return err
+			}
+			patch["scratchGb"] = gb
 		default:
-			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck, predeploy, sleep, image-from, dockerfile or context", k)
+			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck, predeploy, sleep, image-from, dockerfile, context, timeout or scratch", k)
 		}
 	}
 	c, l, err := linked()
@@ -912,6 +937,13 @@ func setCmd(args []string) error {
 	}
 	if svc.Dockerfile != nil || svc.BuildContext != nil {
 		fmt.Printf("  build: %s in %s\n", orDefault(svc.Dockerfile, "Dockerfile"), orDefault(svc.BuildContext, "the root"))
+	}
+	_, setTimeout := patch["timeoutSeconds"]
+	if svc.Kind == "cron" && (setTimeout || svc.TimeoutSeconds != nil) {
+		fmt.Printf("  %s\n", svc.timeout())
+	}
+	if _, set := patch["scratchGb"]; set || svc.ScratchGB != nil {
+		fmt.Printf("  %s\n", svc.scratch())
 	}
 	if _, only := patch["sleepAfter"]; only && len(patch) == 1 {
 		fmt.Printf("  %s\n", svc.sleep())
@@ -955,6 +987,37 @@ func parseMemory(v string) (int, error) {
 		return 0, fmt.Errorf("memory looks like 512MB or 1GB")
 	}
 	return int(f * float64(mult)), nil
+}
+
+// parseTimeout reads how long a cron run may last: a Go duration (8h, 90m, 1h30m) or a number of
+// seconds; "" or 0 goes back to the default hour.
+func parseTimeout(v string) (int, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "0" {
+		return 0, nil
+	}
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return n, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 || d%time.Second != 0 {
+		return 0, fmt.Errorf("timeout is a duration (timeout=8h, 90m) or a number of seconds, 1m to 12h; 0 for the default hour")
+	}
+	return int(d / time.Second), nil
+}
+
+// parseScratch reads the size of the scratch disk in GB: 20GB, 20G or 20; 0 removes it.
+func parseScratch(v string) (int, error) {
+	u := strings.ToUpper(strings.TrimSpace(v))
+	u = strings.TrimSuffix(strings.TrimSuffix(u, "B"), "G")
+	if u == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(u))
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("scratch is a size in GB: scratch=20GB (1 to 50), or 0 for none")
+	}
+	return n, nil
 }
 
 func usageCmd(args []string) error {

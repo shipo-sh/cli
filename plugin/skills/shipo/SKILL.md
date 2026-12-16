@@ -47,7 +47,12 @@ European servers. You act with an **agent key**: the user stays in control.
   only), the Procfile's other processes and the cron jobs (they run web's image). Then `shipo up --dry-run` and
   `shipo up`; domains last. The data stays in the old database (DATABASE_URL still points at it) until
   `shipo db add postgres --copy-from web.DATABASE_URL` (or `add_database`, then `import_database`, which waits for
-  the user's approval): a copy in one transaction, linked only once it holds the data.
+  the user's approval): a copy in one transaction, linked only once it holds the data. A big database takes
+  hours: the CLI prints the progress (table 12/40, GB written); Ctrl-C stops following only, the copy goes on;
+  `shipo db import <db> --status` (or `shipo logs --db <db>`) follows it again, then link it with
+  `shipo db link <db> --var DATABASE_URL`. If the source sits behind a firewall (an RDS security group, a
+  provider's IP allow list), the copy fails to connect: give the user the addresses to allow,
+  `shipo egress-ips` (or `GET /v1/egress-ips`), one per line; they are the same for apps, cron jobs and builds.
 - A custom domain: `add_domain` (or `shipo domain add HOST`), then `connect_domain`: it names the user's DNS
   provider, the page where its records are edited and, when the provider offers it (Cloudflare, IONOS…), a link
   that adds the records in one click. Give the user that link or the records; they act on their provider's site.
@@ -93,6 +98,11 @@ European servers. You act with an **agent key**: the user stays in control.
    `shipo init <project> --service ping --cron "*/5 * * * *" --http '${{web.URL}}/api/cron/x'` (the internal
    address: no proxy timeout), with `CRON_SECRET` set by the user. One that runs the app's own code:
    `--image-from web` (or `update_service` with `{"imageFrom": "web"}`): it takes each new version of web.
+   A long job (a nightly import, a big export) is stopped after 1 hour by default: `shipo set timeout=8h`
+   (1m to 12h; `update_service` with `{"timeoutSeconds": 28800}`; shipo.toml `[deploy] timeout = "8h"`). Files
+   too big for memory (a dump to download and unpack): `shipo set scratch=20GB` gives a temporary disk at
+   `/work` (`$SHIPO_SCRATCH_DIR`, 1 to 50 GB, `scratchGb`; `[deploy] scratch = "20GB"`), emptied at each run or
+   restart: never for data to keep (that is a volume). `shipo status` shows both; `0` resets them.
 5. A database: `add_database` with `linkTo: project/service` gives it `DATABASE_URL` on the next deploy.
 
 ## When something fails

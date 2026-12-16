@@ -63,8 +63,38 @@ type service struct {
 	RootDir             string     `json:"rootDir"`
 	CPUMillis           int32      `json:"cpuMillis"`
 	MemoryMB            int32      `json:"memoryMb"`
-	Dockerfile          *string    `json:"dockerfile"`   // relative to the source's root; nil: shipo.toml's [build], else ./Dockerfile
-	BuildContext        *string    `json:"buildContext"` // the folder the build sees; nil: shipo.toml's [build], else the root
+	Dockerfile          *string    `json:"dockerfile"`     // relative to the source's root; nil: shipo.toml's [build], else ./Dockerfile
+	BuildContext        *string    `json:"buildContext"`   // the folder the build sees; nil: shipo.toml's [build], else the root
+	TimeoutSeconds      *int32     `json:"timeoutSeconds"` // cron: how long a run may last; nil: the default hour
+	ScratchGB           *int32     `json:"scratchGb"`      // a temporary disk at /work ($SHIPO_SCRATCH_DIR); nil: none
+}
+
+// timeout says how long a cron run may last.
+func (s service) timeout() string {
+	if s.TimeoutSeconds == nil || *s.TimeoutSeconds == 0 {
+		return "timeout: 1h per run (the default)"
+	}
+	return "timeout: " + shortDuration(time.Duration(*s.TimeoutSeconds)*time.Second) + " per run"
+}
+
+// scratch describes the temporary disk, if there is one.
+func (s service) scratch() string {
+	if s.ScratchGB == nil || *s.ScratchGB == 0 {
+		return "scratch: none"
+	}
+	return fmt.Sprintf("scratch: %d GB at /work ($SHIPO_SCRATCH_DIR), emptied at each run or restart", *s.ScratchGB)
+}
+
+// shortDuration: 8h, 1h30m, 90s, without Go's trailing zero units (8h0m0s).
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // sleep says when the service sleeps, and whether it does now.

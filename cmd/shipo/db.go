@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
 	"time"
 )
@@ -48,6 +50,10 @@ const dbUsage = `usage:
                          the original is never touched
   shipo db import NAME [--from web.DATABASE_URL]
                          copy the Postgres at that variable's URL into NAME, replacing its data
+                         progress shown as it goes; hours for a big one: Ctrl-C stops following
+                         only, the copy goes on (its source's firewall: allow shipo egress-ips)
+  shipo db import NAME --status
+                         follow a copy in progress (or see how the last one ended)
   shipo db add postgres --copy-from web.DATABASE_URL
                          a new database holding a copy of the old one, linked once the copy is done
   shipo db user list|add|credentials|rotate|rm …   Postgres accounts of their own (read-only or not),
@@ -116,89 +122,259 @@ func dbAdd(args []string) error {
 		return err
 	}
 	fmt.Printf("→ creating %s (%s, %d instance%s, %d GB) ", d.Slug, engine, d.Instances, plural(d.Instances), d.StorageGB)
-	if err := waitDatabase(c, d.ID); err != nil {
+	// What to run by hand if this command stops before the end (a slow start, Ctrl-C during the copy).
+	linkCmd := fmt.Sprintf("shipo db link %s --var %s", d.Slug, *envVar)
+	resume := linkCmd
+	if *copyFrom != "" {
+		resume = fmt.Sprintf("shipo db import %s --from %s && %s", d.Slug, *copyFrom, linkCmd)
+	}
+	if err := waitDatabase(c, d.ID, resume); err != nil {
 		return err
 	}
 	// The copy comes before the link: the app keeps its old database until the new one holds the data.
 	if *copyFrom != "" {
-		if err := dbImport(c, d.ID, d.Slug, *copyFrom); err != nil {
-			return fmt.Errorf("%w\n  %s is created but not linked: the app still uses its old database. Again: shipo db import %s --from %s", err, d.Slug, d.Slug, *copyFrom)
+		if err := dbImport(c, d.ID, d.Slug, *copyFrom, linkCmd); err != nil {
+			var stopped exitStatus
+			if errors.As(err, &stopped) {
+				return err
+			}
+			return fmt.Errorf("%w\n  %s is created but not linked: the app still uses its old database. Again: %s", err, d.Slug, resume)
 		}
 	}
 	return linkAndRedeploy(c, l, d.ID, d.Slug, *envVar)
 }
 
-// dbImportCmd: shipo db import NAME --from web.DATABASE_URL
+// dbImportCmd: shipo db import NAME --from web.DATABASE_URL, or --status to follow one in progress.
 func dbImportCmd(args []string) error {
 	fs := flag.NewFlagSet("db import", flag.ExitOnError)
 	from := fs.String("from", "", "the service's variable holding the source's postgres:// URL (default: this folder's service's DATABASE_URL)")
+	status := fs.Bool("status", false, "only follow the copy in progress (or show how the last one ended), start nothing")
 	fs.Parse(reorder(fs, args))
 	if fs.NArg() != 1 {
-		return errors.New("usage: shipo db import NAME [--from SERVICE.VAR]   (copies that Postgres into NAME, replacing its data)")
+		return errors.New("usage: shipo db import NAME [--from SERVICE.VAR]   (copies that Postgres into NAME, replacing its data)\n       shipo db import NAME --status          (follows a copy in progress)")
 	}
 	c, l, err := linked()
 	if err != nil {
 		return err
 	}
-	if *from == "" {
-		*from = l.Service + ".DATABASE_URL"
-	}
 	d, err := findDatabase(c, l, fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	return dbImport(c, d.ID, d.Slug, *from)
+	if *status {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		return followImport(ctx, os.Stdout, c, d.ID, d.Slug, "", false)
+	}
+	if *from == "" {
+		*from = l.Service + ".DATABASE_URL"
+	}
+	return dbImport(c, d.ID, d.Slug, *from, "")
 }
+
+// importStatus is GET /v1/databases/{id}/import.
+type importStatus struct {
+	Status     string          `json:"status"` // none, running, succeeded, failed
+	Log        string          `json:"log"`
+	Progress   *importProgress `json:"progress"`
+	StartedAt  *time.Time      `json:"startedAt"`
+	FinishedAt *time.Time      `json:"finishedAt"`
+	Message    string          `json:"message"` // the progress in words, or the error
+}
+
+type importProgress struct {
+	Phase       string `json:"phase"` // connecting, copying, finishing, done
+	Tables      int    `json:"tables"`
+	TablesTotal int    `json:"tablesTotal"`
+	Table       string `json:"table"`
+	Bytes       int64  `json:"bytes"`
+	BytesTotal  int64  `json:"bytesTotal"`
+}
+
+// text: the server's message, or one made from the progress.
+func (st importStatus) text() string {
+	if st.Message != "" || st.Progress == nil {
+		return st.Message
+	}
+	p := st.Progress
+	var s string
+	switch {
+	case p.Phase == "connecting":
+		return "connecting to the source"
+	case p.Phase == "finishing":
+		s = "all tables sent, building indexes and constraints"
+	case p.Tables > 0:
+		s = fmt.Sprintf("copying table %d/%d %s", p.Tables, p.TablesTotal, p.Table)
+	default:
+		s = p.Phase
+	}
+	if p.Bytes > 0 {
+		s += fmt.Sprintf(" — %s of ~%s", humanBytes(int(p.Bytes)), humanBytes(int(p.BytesTotal)))
+	}
+	return s
+}
+
+// step: what changes from one table or phase to the next (and not with each byte written).
+func (st importStatus) step() string {
+	if p := st.Progress; p != nil {
+		return fmt.Sprintf("%s %d %s", p.Phase, p.Tables, p.Table)
+	}
+	return st.Message
+}
+
+var (
+	pollEvery     = 3 * time.Second  // between two looks at a database or an import
+	bytesEvery    = 30 * time.Second // a line for bytes written alone, at most this often
+	dbReadyLimit  = 30 * time.Minute // a big disk can take a while to be found a place
+	pollFailLimit = 2 * time.Minute  // the API unreachable this long in a row: give up following
+)
 
 // dbImport copies the Postgres whose URL a service's variable holds into a Shipo database, and
-// waits for the end. The URL is read by Shipo: it never goes through this terminal.
-func dbImport(c *client, dbID, dbSlug, from string) error {
-	fmt.Printf("→ copying %s into %s (its data is replaced; writes to the old one from now on are not copied) ", from, dbSlug)
+// follows the copy to its end. The URL is read by Shipo: it never goes through this terminal.
+// then: what to run once it is done, if this command is stopped before (Ctrl-C).
+func dbImport(c *client, dbID, dbSlug, from, then string) error {
+	fmt.Printf("→ copying %s into %s (its data is replaced; writes to the old one from now on are not copied)\n", from, dbSlug)
 	if err := c.do("POST", "/v1/databases/"+dbID+"/import", map[string]string{"fromVariable": from}, nil); err != nil {
-		fmt.Println()
 		return err
 	}
-	for {
-		time.Sleep(3 * time.Second)
-		var st struct{ Status, Log string }
-		if err := c.do("GET", "/v1/databases/"+dbID+"/import", nil, &st); err != nil {
-			fmt.Println()
-			return err
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return followImport(ctx, os.Stdout, c, dbID, dbSlug, then, true)
+}
+
+// followImport prints the copy's progress when it changes, then its log at the end. It may last
+// hours: each look is a short request, and a few failed ones in a row are waited out. Ctrl-C (ctx
+// done) stops following only: the copy goes on in the server. started: the copy was just asked for
+// (a "none" then means it could not start).
+func followImport(ctx context.Context, w io.Writer, c *client, dbID, dbSlug, then string, started bool) error {
+	var lastText, lastStep string
+	var lastPrint, failingSince time.Time
+	for first := true; ; first = false {
+		if !first || started {
+			select {
+			case <-ctx.Done():
+				fmt.Fprintf(w, "\n  stopped following: the copy goes on in Shipo. Follow it again: shipo db import %s --status\n  (or its output: shipo logs --db %s)\n", dbSlug, dbSlug)
+				if then != "" {
+					fmt.Fprintf(w, "  once it is done: %s\n", then)
+				}
+				return exitStatus(130)
+			case <-time.After(pollEvery):
+			}
 		}
+		var st importStatus
+		if err := c.do("GET", "/v1/databases/"+dbID+"/import", nil, &st); err != nil {
+			if !retryable(err) {
+				return err
+			}
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+				fmt.Fprintf(w, "  (cannot reach Shipo: %v; trying again)\n", err)
+			} else if time.Since(failingSince) > pollFailLimit {
+				return fmt.Errorf("%w: the copy goes on in Shipo, follow it with shipo db import %s --status", err, dbSlug)
+			}
+			continue
+		}
+		failingSince = time.Time{}
 		switch st.Status {
 		case "succeeded":
-			fmt.Println()
-			for _, line := range strings.Split(strings.TrimSpace(st.Log), "\n") {
-				fmt.Println("  │ " + line)
+			printLog(w, st.Log)
+			took := ""
+			if st.StartedAt != nil && st.FinishedAt != nil {
+				took = " (in " + shortDuration(st.FinishedAt.Sub(*st.StartedAt).Round(time.Second)) + ")"
 			}
-			fmt.Printf("✓ %s holds the copy\n", dbSlug)
+			fmt.Fprintf(w, "✓ %s holds the copy%s\n", dbSlug, took)
 			return nil
-		case "failed", "none":
-			fmt.Println()
-			for _, line := range strings.Split(strings.TrimSpace(st.Log), "\n") {
-				fmt.Println("  │ " + line)
+		case "failed":
+			printLog(w, st.Log)
+			if st.Message != "" {
+				return errors.New(st.Message)
 			}
 			return errors.New("the copy failed: nothing was kept (it runs in one transaction)")
+		case "none", "":
+			if started {
+				printLog(w, st.Log)
+				return errors.New("the copy failed: nothing was kept (it runs in one transaction)")
+			}
+			return fmt.Errorf("no copy into %s yet: shipo db import %s --from SERVICE.VAR", dbSlug, dbSlug)
 		}
-		fmt.Print(".")
+		text := st.text()
+		if text == "" || text == lastText {
+			continue
+		}
+		if step := st.step(); step != lastStep || time.Since(lastPrint) >= bytesEvery {
+			fmt.Fprintf(w, "  %s\n", text)
+			lastText, lastStep, lastPrint = text, step, time.Now()
+		}
 	}
 }
 
-func waitDatabase(c *client, id string) error {
-	deadline := time.Now().Add(10 * time.Minute)
-	for time.Now().Before(deadline) {
+func printLog(w io.Writer, log string) {
+	if log = strings.TrimSpace(log); log == "" {
+		return
+	}
+	for _, line := range strings.Split(log, "\n") {
+		fmt.Fprintln(w, "  │ "+line)
+	}
+}
+
+// retryable: an error worth trying again (the network, the API restarting), not a refusal.
+func retryable(err error) bool {
+	var he httpError
+	if errors.As(err, &he) {
+		return he.status >= 500 || he.status == 429
+	}
+	return true
+}
+
+// waitDatabase waits until a new database is ready, printing why it waits when the server says
+// (no room on a disk, no server free). resume: what to run by hand once it is, if it takes too long.
+func waitDatabase(c *client, id, resume string) error {
+	return waitDatabaseTo(os.Stdout, c, id, resume)
+}
+
+func waitDatabaseTo(w io.Writer, c *client, id, resume string) error {
+	start := time.Now()
+	var last string
+	var failingSince time.Time
+	for {
 		var d database
 		if err := c.do("GET", "/v1/databases/"+id, nil, &d); err != nil {
-			return err
+			if !retryable(err) {
+				fmt.Fprintln(w)
+				return err
+			}
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+			} else if time.Since(failingSince) > pollFailLimit {
+				fmt.Fprintln(w)
+				return err
+			}
+		} else {
+			failingSince = time.Time{}
+			if d.Status == "ready" {
+				fmt.Fprintln(w, "\n✓ database ready")
+				return nil
+			}
+			if d.Message != nil && *d.Message != "" && *d.Message != last {
+				last = *d.Message
+				fmt.Fprintf(w, "\n  %s ", last)
+			}
 		}
-		if d.Status == "ready" {
-			fmt.Println("\n✓ database ready")
-			return nil
+		if time.Since(start) >= dbReadyLimit {
+			fmt.Fprintln(w)
+			why := ""
+			if last != "" {
+				why = " (" + last + ")"
+			}
+			msg := fmt.Sprintf("the database is still not ready after %s%s; it keeps starting on its own: shipo db list shows it", shortDuration(dbReadyLimit), why)
+			if resume != "" {
+				msg += "\n  once it is ready: " + resume
+			}
+			return errors.New(msg)
 		}
-		fmt.Print(".")
-		time.Sleep(3 * time.Second)
+		fmt.Fprint(w, ".")
+		time.Sleep(pollEvery)
 	}
-	return errors.New("the database is still not ready after 10 minutes: see shipo db list")
 }
 
 // linkAndRedeploy links the database to the linked service and, if something is live, redeploys it.
@@ -479,7 +655,7 @@ func dbRestore(args []string) error {
 		what = "backup " + *backup + " of " + from.Slug
 	}
 	fmt.Printf("→ restoring %s into a new database %s ", what, d.Slug)
-	if err := waitDatabase(c, d.ID); err != nil {
+	if err := waitDatabase(c, d.ID, fmt.Sprintf("shipo db unlink %s && shipo db link %s", from.Slug, d.Slug)); err != nil {
 		return err
 	}
 	fmt.Printf("  %s is untouched. To switch this service to the restored data:\n  shipo db unlink %s && shipo db link %s\n", from.Slug, from.Slug, d.Slug)
