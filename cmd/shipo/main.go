@@ -503,7 +503,12 @@ func up(args []string) error {
 		return waitDeployment(c, l, d.ID)
 	}
 	fmt.Print("→ packing… ")
-	p, err := pack(".")
+	dockerfile := tomlDockerfile(".")
+	var svc service
+	if c.do("GET", "/v1/services/"+l.ServiceID, nil, &svc) == nil && svc.Dockerfile != nil && *svc.Dockerfile != "" {
+		dockerfile = *svc.Dockerfile // the service's own setting wins over shipo.toml, as in the build
+	}
+	p, err := packFor(".", dockerfile)
 	if err != nil {
 		return err
 	}

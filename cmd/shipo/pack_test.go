@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -103,7 +104,7 @@ func TestDockerignore(t *testing.T) {
 		}
 	}
 	write(".dockerignore", "# comment\nvideo\n./marketing/\n**/*.mp4\ntmp\n!tmp/keep.txt\nDockerfile\n")
-	ig := loadIgnore(dir)
+	ig := loadIgnore(dir, "")
 	cases := []struct {
 		rel    string
 		dir    bool
@@ -121,5 +122,45 @@ func TestDockerignore(t *testing.T) {
 		if got := ig.match(c.rel, c.dir); got != c.ignore {
 			t.Errorf("%s: ignored=%v, want %v", c.rel, got, c.ignore)
 		}
+	}
+}
+
+// A named Dockerfile's own .dockerignore wins over the root's, as in Docker; the Dockerfile is always sent.
+func TestPackNamedDockerfileIgnore(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755)
+		os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)
+	}
+	write(".dockerignore", "web\n")
+	write("docker/api.Dockerfile", "FROM scratch\n")
+	write("docker/api.Dockerfile.dockerignore", "*\n!api\n")
+	write("shipo.toml", "[build]\ndockerfile = \"docker/api.Dockerfile\" # the api\n")
+	write("api/main.go", "package main\n")
+	write("web/index.html", "hi\n")
+	if got := tomlDockerfile(dir); got != "docker/api.Dockerfile" {
+		t.Fatalf("toml: %q", got)
+	}
+	p, err := pack(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, _ := packedNames(p.archive)
+	got := strings.Join(names, ",")
+	for _, want := range []string{"api/main.go", "docker/api.Dockerfile"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%s missing from %s", want, got)
+		}
+	}
+	if strings.Contains(got, "web/index.html") || !strings.Contains(got, "shipo.toml") {
+		t.Errorf("web sent or shipo.toml left out: %s", got)
+	}
+	// Without its own ignore file, the root's applies.
+	os.Remove(filepath.Join(dir, "docker/api.Dockerfile.dockerignore"))
+	p, _ = pack(dir)
+	names, _ = packedNames(p.archive)
+	got = strings.Join(names, ",")
+	if strings.Contains(got, "web/index.html") || !strings.Contains(got, "api/main.go") {
+		t.Errorf("root .dockerignore: %s", got)
 	}
 }

@@ -39,22 +39,42 @@ type ignorer struct{ rules []rule }
 
 // loadIgnore reads the root's ignore files (.gitignore, .shipoignore, .dockerignore). Folders' own .gitignore files
 // are read as the walk enters them (ignorer.enter).
-func loadIgnore(root string) ignorer {
+func loadIgnore(root, dockerfile string) ignorer {
 	ig := ignorer{}
 	for _, p := range alwaysIgnored {
 		ig.add("", p)
 	}
 	ig.enter(root, "")
-	ig.dockerignore(root)
+	ig.dockerignore(root, dockerfile)
 	return ig
 }
 
 // dockerignore adds the root's .dockerignore, many projects' only list of what not to send. Its
 // patterns are anchored at the root ("tmp" is ./tmp only, not a/tmp), unlike .gitignore's: each
 // becomes "/pattern" unless it already spans folders ("**/x").
-func (ig *ignorer) dockerignore(root string) {
-	f, err := os.Open(filepath.Join(root, ".dockerignore"))
+//
+// With a Dockerfile named in shipo.toml or the service (docker/api.Dockerfile), Docker reads
+// docker/api.Dockerfile.dockerignore when it exists, instead of the root's: so does the CLI.
+func (ig *ignorer) dockerignore(root, dockerfile string) {
+	dockerfile = strings.TrimPrefix(filepath.ToSlash(dockerfile), "./")
+	keep := func() {
+		// Docker always sends the Dockerfile, whatever .dockerignore says ("*" then "!src" lists).
+		ig.add("", "!/Dockerfile")
+		ig.add("", "!/shipo.toml") // Shipo reads it ([build], [deploy]), whatever Docker is told to skip
+		if dockerfile != "" {
+			ig.add("", "!/"+dockerfile)
+			ig.add("", "!/"+dockerfile+".dockerignore")
+		}
+	}
+	name := ".dockerignore"
+	if dockerfile != "" {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(dockerfile)+".dockerignore")); err == nil {
+			name = filepath.FromSlash(dockerfile) + ".dockerignore"
+		}
+	}
+	f, err := os.Open(filepath.Join(root, name))
 	if err != nil {
+		keep()
 		return
 	}
 	defer f.Close()
@@ -77,8 +97,7 @@ func (ig *ignorer) dockerignore(root string) {
 		}
 		ig.add("", line)
 	}
-	// Docker always sends the Dockerfile, whatever .dockerignore says ("*" then "!src" lists).
-	ig.add("", "!/Dockerfile")
+	keep()
 }
 
 // enter adds the ignore files of dir (rel: its path from the root, "" for the root).
@@ -201,7 +220,10 @@ type packed struct {
 }
 
 // pack makes a tar.gz of root, without ignored files, private keys and symlinks.
-func pack(root string) (packed, error) {
+func pack(root string) (packed, error) { return packFor(root, tomlDockerfile(root)) }
+
+// packFor packs root for a build with this Dockerfile ("": ./Dockerfile): its own .dockerignore counts.
+func packFor(root, dockerfile string) (packed, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
 		return packed{}, err
@@ -209,7 +231,7 @@ func pack(root string) (packed, error) {
 	if home, err := os.UserHomeDir(); err == nil && abs == filepath.Clean(home) || abs == filepath.VolumeName(abs)+string(filepath.Separator) {
 		return packed{}, fmt.Errorf("%s is your home folder or the disk's root: run shipo up in the app's folder", abs)
 	}
-	ig := loadIgnore(root)
+	ig := loadIgnore(root, dockerfile)
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
@@ -226,6 +248,9 @@ func pack(root string) (packed, error) {
 		}
 		if ig.match(rel, d.IsDir()) {
 			if d.IsDir() {
+				if df := strings.TrimPrefix(filepath.ToSlash(dockerfile), "./"); df != "" && strings.HasPrefix(df, rel+"/") {
+					return nil // an ignored folder holding the Dockerfile: walk in for it ("*" then "!api")
+				}
 				return filepath.SkipDir
 			}
 			return nil
@@ -305,4 +330,32 @@ func packedNames(archive []byte) ([]string, error) {
 			names = append(names, path.Clean(h.Name))
 		}
 	}
+}
+
+// tomlDockerfile reads [build] dockerfile = "…" from root's shipo.toml ("" when absent).
+func tomlDockerfile(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "shipo.toml"))
+	if err != nil {
+		return ""
+	}
+	section := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if i := strings.Index(line, "#"); i >= 0 && !strings.Contains(line[:i], "\"") {
+			line = strings.TrimSpace(line[:i])
+		}
+		if strings.HasPrefix(line, "[") {
+			section = strings.Trim(line, "[] ")
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if ok && section == "build" && strings.TrimSpace(k) == "dockerfile" {
+			v = strings.TrimSpace(v)
+			if i := strings.Index(v[min(1, len(v)):], `"`); strings.HasPrefix(v, `"`) && i >= 0 {
+				return v[1 : i+1]
+			}
+			return strings.Trim(v, `"'`)
+		}
+	}
+	return ""
 }
