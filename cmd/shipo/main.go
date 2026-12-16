@@ -47,6 +47,7 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo logs [-f] [--tail N]            the app's logs
   shipo logs --since 2h [--grep TEXT]   past logs (14 days), instances gone since included
   shipo logs --db NAME [--since 1d]     a database's logs
+  shipo incident [--service S] [--json] what is wrong: the version at fault, the diff, the errors, the line
   shipo logs --build [DEPLOYMENT] [-f]  a build's logs (the latest deployment's), to read again
   shipo metrics [--since 6h] [--db NAME]  CPU, memory, network, requests, errors, latency
   shipo ssh [-- CMD…]                   a shell (or a command) in a running instance
@@ -185,6 +186,8 @@ func main() {
 		err = status()
 	case "logs":
 		err = logs(args)
+	case "incident", "why":
+		err = incidentCmd(args, os.Stdout)
 	case "env":
 		err = envCmd(args)
 	case "redeploy":

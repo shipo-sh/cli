@@ -14,6 +14,9 @@ European servers. You act with an **agent key**: the user stays in control.
   disconnecting git **wait for a person's approval**. The tool waits up to 45 s, then gives an approval id: tell
   the user what you asked for and that they approve with `shipo approvals approve <id>`, then call
   `wait_approval`. If it is refused, do not retry: ask the user what they want.
+- Something is broken (a crash, errors, a page down): call `get_incident` (MCP) or `shipo incident --json` first.
+  One answer gives the status, the version at fault and the last good one, the diff, the errors grouped and the
+  line of code in cause (`src/cart.ts:88`), and what to do next (roll back, then fix that line).
 - Several changes at once, or risky ones (a deletion, a restart of a database, a bigger size): propose them as
   **a plan** first, `shipo plans propose --summary "why" --file changes.json` (a JSON array of
   `{"method","path","body"}`, the API's requests) or the MCP `propose_plan`. Shipo answers with what each change
