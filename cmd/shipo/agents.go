@@ -18,6 +18,7 @@ type agentKey struct {
 	ExpiresAt   *time.Time `json:"expiresAt"`
 	RevokedAt   *time.Time `json:"revokedAt"`
 	LastUsedAt  *time.Time `json:"lastUsedAt"`
+	RequirePlan bool       `json:"requirePlan"`
 }
 
 type approval struct {
@@ -76,6 +77,9 @@ func keysCmd(args []string) error {
 			if k.BudgetCents != nil {
 				budget = fmt.Sprintf("  %.0f €/month", float64(*k.BudgetCents)/100)
 			}
+			if k.RequirePlan {
+				budget += "  plans only"
+			}
 			fmt.Printf("%s  %-14s %-12s %-16s%s  (%s)\n", k.ID, k.Name, k.Agent, scope, budget, state)
 		}
 		return nil
@@ -87,6 +91,7 @@ func keysCmd(args []string) error {
 		project := fs.String("project", "", "limit the key to this project and its environments (or one environment)")
 		budget := fs.Float64("budget", -1, "monthly budget in euros")
 		days := fs.Int("days", 90, "valid for this many days (at most 365)")
+		requirePlan := fs.Bool("require-plan", false, "the key changes nothing directly, only through plans a person approved")
 		name, rest := firstArg(args[1:])
 		fs.Parse(reorder(fs, rest))
 		if name == "" {
@@ -97,7 +102,7 @@ func keysCmd(args []string) error {
 				*project = l.Project
 			}
 		}
-		in := map[string]any{"name": name, "agent": *agent, "expiresInDays": *days}
+		in := map[string]any{"name": name, "agent": *agent, "expiresInDays": *days, "requirePlan": *requirePlan}
 		if *project != "" {
 			in["project"] = *project
 		}
@@ -118,6 +123,20 @@ func keysCmd(args []string) error {
 		fmt.Printf("✓ key %s for %s, limited to %s, until %s\n", out.Key.Name, out.Key.Agent, scope, out.Key.ExpiresAt.Local().Format("Jan 02 2006"))
 		fmt.Printf("  %s\n  shown once: give it to the agent as SHIPO_TOKEN. Deleting, domains and restores wait for your approval.\n", out.Token)
 		return nil
+	case "require-plan", "plans-only":
+		if len(args) != 3 || (args[2] != "on" && args[2] != "off") {
+			return errors.New("usage: shipo keys require-plan NAME on|off")
+		}
+		var k agentKey
+		if err := c.do("PATCH", "/v1/keys/"+args[1], map[string]bool{"requirePlan": args[2] == "on"}, &k); err != nil {
+			return err
+		}
+		if k.RequirePlan {
+			fmt.Printf("✓ %s changes nothing directly now: it proposes plans (shipo plans), a person approves them\n", k.Name)
+		} else {
+			fmt.Printf("✓ %s changes things directly again (deleting, domains and restores still wait for you)\n", k.Name)
+		}
+		return nil
 	case "rm", "revoke":
 		if len(args) != 2 {
 			return errors.New("usage: shipo keys rm NAME|ID")
@@ -128,7 +147,7 @@ func keysCmd(args []string) error {
 		fmt.Println("✓ revoked: the key stops working now")
 		return nil
 	}
-	return errors.New("usage: shipo keys [list] | add NAME [--agent …] [--project …] [--budget €] [--days N] | rm NAME")
+	return errors.New("usage: shipo keys [list] | add NAME [--agent …] [--project …] [--budget €] [--days N] [--require-plan] | require-plan NAME on|off | rm NAME")
 }
 
 func approvalsCmd(args []string) error {

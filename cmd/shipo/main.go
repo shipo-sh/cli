@@ -128,6 +128,9 @@ Agents (Claude Code, Cursor, Codex…)
   shipo keys [list] | rm NAME           the keys; rm revokes one at once
   shipo approvals [--all]               what agents asked for and wait on (deleting, domains, restores)
   shipo approvals approve|refuse ID     decide: approved, it runs now as the agent asked
+  shipo plans [--all]                   plans agents propose: what they change, the risk, the cost
+  shipo plans show|approve|refuse ID    read one, decide; shipo plans apply ID [--wait] applies it
+  shipo keys require-plan NAME on|off   that key changes nothing except through approved plans
   shipo journal [-n 30] [--all]         who did what: you, an agent (which key) or Shipo itself
 `
 
@@ -247,6 +250,8 @@ func main() {
 		err = keysCmd(args)
 	case "approvals", "approval":
 		err = approvalsCmd(args)
+	case "plans", "plan":
+		err = plansCmd(args, os.Stdout)
 	case "journal", "audit":
 		err = journalCmd(args)
 	case "help", "-h", "--help":

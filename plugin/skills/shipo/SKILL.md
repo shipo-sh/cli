@@ -14,6 +14,13 @@ European servers. You act with an **agent key**: the user stays in control.
   disconnecting git **wait for a person's approval**. The tool waits up to 45 s, then gives an approval id: tell
   the user what you asked for and that they approve with `shipo approvals approve <id>`, then call
   `wait_approval`. If it is refused, do not retry: ask the user what they want.
+- Several changes at once, or risky ones (a deletion, a restart of a database, a bigger size): propose them as
+  **a plan** first, `shipo plans propose --summary "why" --file changes.json` (a JSON array of
+  `{"method","path","body"}`, the API's requests) or the MCP `propose_plan`. Shipo answers with what each change
+  does, the downtime, the data at risk and the cost: show it to the user. When it needs a person, they approve
+  with `shipo plans approve <id>` (or the link); then `shipo plans apply <id> --wait`. A plan whose project
+  changed meanwhile is refused (stale): propose a new one. A key made with `--require-plan` changes nothing
+  any other way.
 - You **never see secret values**: variables show `••••`, and secrets are masked in logs. Do not ask the user to
   paste secrets into the conversation. Wire them with references instead:
   `${{<database>.URL}}`, `${{<database>.PASSWORD}}`, `${{shared.KEY}}` (project-wide), `${{<service>.URL}}`
@@ -36,7 +43,7 @@ European servers. You act with an **agent key**: the user stays in control.
 - An agent key works in the workspace it was made in (the user's own, or a team's they belong to). Inviting,
   removing members and changing roles (`shipo members`) are the person's: do not try them with a key.
 - Use the MCP tools, or the CLI with `SHIPO_TOKEN` set to an agent key (the user creates one with
-  `shipo keys create`). Never run `shipo token`, `shipo login` or `shipo approvals approve`: they are the
+  `shipo keys create`). Never run `shipo token`, `shipo login` or `shipo approvals approve`, `shipo plans approve`: they are the
   person's, and the CLI refuses them outside a person's terminal. Without `SHIPO_TOKEN` the CLI acts with the
   user's own login, where nothing waits for approval: then ask before any deletion.
 - Moving a project from another host with many variables: ask the user to run, in their own terminal,
