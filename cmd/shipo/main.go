@@ -54,10 +54,17 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo environment [list]              the project's environments (production, staging…)
   shipo environment new staging         a copy of production: services, settings, variables,
        [--from ENV] [--branch staging]   volumes and databases (empty), same versions deployed
+       [--data anonymized|full]          …databases holding a copy of the data: anonymized (people's data
+       [--expires 7d]                    replaced) or full; it deletes itself after --expires (default 7d)
+  shipo environment anonymization       what an anonymized copy replaces, column by column
   shipo environment use staging         this folder now deploys to that environment
   shipo environment rm staging --yes    delete an environment and everything in it
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
+  shipo env set --build-only NPMRC="$(cat ~/.npmrc)"   given to the build only, as a secret, never to the app:
+                                        RUN --mount=type=secret,id=NPMRC,target=/root/.npmrc npm ci
+       [--from-file NPMRC=$HOME/.npmrc]  …the value read from a file
+  shipo env set --runtime NPMRC         back to a variable of the running app (the list marks "(build only)")
   shipo env unset KEY…                  remove variables
   shipo env import .env | -             set every variable of a .env file (or stdin), names shown, values never
                                         (left out: the previous host's own, VERCEL_*, RAILWAY_*…; --all keeps them)
@@ -75,9 +82,12 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo set port=5678                   the port the app listens on (default 8080, given as $PORT)
   shipo set healthcheck=/health         live only once this path answers (empty: removed)
   shipo set predeploy="npm run migrate" run before each new version goes live (empty: removed)
+  shipo set dockerfile=docker/web.Dockerfile context=apps/web   the Dockerfile to build with and the
+                                        folder the build sees, from the source's root (empty: removed)
                                         all of these can live in a shipo.toml next to the code:
                                         [deploy] start, pre_deploy, healthcheck, port, replicas,
-                                        cpu, memory, schedule (applied by each build)
+                                        cpu, memory, schedule (applied by each build);
+                                        [build] dockerfile = "docker/web.Dockerfile", context = "apps/web"
   shipo events [-n 50]                  what happened: deploys, crashes, failed cron runs
   shipo notify add URL [--events …]     send them to Slack, Discord or any webhook (list, test, rm)
   shipo notify add --email ADDRESS      … to an e-mail address (confirmed first unless a member's)
@@ -95,6 +105,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
        [--branch main] [--dir apps/web]  (disconnect to stop)
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
   shipo db list | link | unlink | rm    manage the project's databases
+  shipo db user add NAME [--readonly] [DB]   a Postgres account of its own, given to a service as
+                                        ${{DB.users.NAME.URL}} (list, credentials, rotate, rm)
 
 Teams (a workspace is an account: yours, or one you were invited to)
   shipo workspaces                      the workspaces you belong to, and your role
@@ -691,28 +703,26 @@ func envCmd(args []string) error {
 	}
 	path := "/v1/services/" + l.ServiceID + "/env"
 	// --shared: the project's shared variables, referenced by any service as ${{shared.KEY}}.
-	if len(args) > 0 && args[0] == "--shared" {
+	shared := len(args) > 0 && args[0] == "--shared"
+	if shared {
 		path, args = "/v1/projects/"+l.Project+"/env", args[1:]
 	}
 	var env map[string]string
 	switch {
 	case len(args) == 0 || args[0] == "list":
+		if !shared {
+			var vars []envVar
+			if err := c.do("GET", path+"?detail=true", nil, &vars); err != nil {
+				return err
+			}
+			printEnvVars(os.Stdout, vars)
+			return nil
+		}
 		if err := c.do("GET", path, nil, &env); err != nil {
 			return err
 		}
 	case args[0] == "set" && len(args) > 1:
-		patch := map[string]*string{}
-		for _, kv := range args[1:] {
-			k, v, ok := strings.Cut(kv, "=")
-			if !ok {
-				return fmt.Errorf("%q is not KEY=VALUE", kv)
-			}
-			patch[k] = &v
-		}
-		if err := c.do("PATCH", path, patch, &env); err != nil {
-			return err
-		}
-		defer fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
+		return envSet(c, path, shared, args[1:])
 	case args[0] == "import":
 		return envImport(c, path, args[1:])
 	case args[0] == "unset" && len(args) > 1:
@@ -720,12 +730,21 @@ func envCmd(args []string) error {
 		for _, k := range args[1:] {
 			patch[k] = nil
 		}
+		if !shared {
+			var vars []envVar
+			if err := c.do("PATCH", path+"?detail=true", patch, &vars); err != nil {
+				return err
+			}
+			printEnvVars(os.Stdout, vars)
+			fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
+			return nil
+		}
 		if err := c.do("PATCH", path, patch, &env); err != nil {
 			return err
 		}
 		defer fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
 	default:
-		return errors.New("usage: shipo env [set KEY=VALUE…|unset KEY…|import FILE|-]")
+		return errors.New("usage: shipo env [set KEY=VALUE… [--build-only|--runtime] [--from-file KEY=PATH]|unset KEY…|import FILE|-]")
 	}
 	for _, k := range sortedKeys(env) {
 		fmt.Printf("%s=%s\n", k, env[k])
@@ -838,6 +857,10 @@ func setCmd(args []string) error {
 			patch["imageFrom"] = v
 		case k == "predeploy" || k == "pre_deploy":
 			patch["preDeploy"] = v
+		case k == "dockerfile":
+			patch["dockerfile"] = v
+		case k == "context" || k == "build-context" || k == "build_context":
+			patch["buildContext"] = v
 		case k == "port":
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -867,7 +890,7 @@ func setCmd(args []string) error {
 			}
 			patch["memoryMb"] = mb
 		default:
-			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck, predeploy or sleep", k)
+			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck, predeploy, sleep, image-from, dockerfile or context", k)
 		}
 	}
 	c, l, err := linked()
@@ -887,12 +910,22 @@ func setCmd(args []string) error {
 	} else {
 		fmt.Println("  start: the image's own command")
 	}
+	if svc.Dockerfile != nil || svc.BuildContext != nil {
+		fmt.Printf("  build: %s in %s\n", orDefault(svc.Dockerfile, "Dockerfile"), orDefault(svc.BuildContext, "the root"))
+	}
 	if _, only := patch["sleepAfter"]; only && len(patch) == 1 {
 		fmt.Printf("  %s\n", svc.sleep())
 		return nil
 	}
 	fmt.Println("applied on the next deploy; to apply now: shipo redeploy")
 	return nil
+}
+
+func orDefault(s *string, def string) string {
+	if s == nil || *s == "" {
+		return def
+	}
+	return *s
 }
 
 func runNow() error {

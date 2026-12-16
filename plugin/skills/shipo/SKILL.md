@@ -19,6 +19,15 @@ European servers. You act with an **agent key**: the user stays in control.
   `${{<database>.URL}}`, `${{<database>.PASSWORD}}`, `${{shared.KEY}}` (project-wide), `${{<service>.URL}}`
   (internal address), `${{<service>.PUBLIC_URL}}`. If a value only the user knows is needed, ask them to run
   `shipo env set KEY=…` themselves.
+- A secret only the build needs (a private registry's `.npmrc`, a token for `pip`/`go mod`): ask the user to set
+  it build-only, `shipo env set --build-only NPMRC="$(cat ~/.npmrc)"` (or `--from-file NPMRC=$HOME/.npmrc`). It
+  reaches the build as a BuildKit secret, never the running app nor the image: in the Dockerfile,
+  `RUN --mount=type=secret,id=NPMRC,target=/root/.npmrc npm ci`. `shipo env` marks it `(build only)`;
+  `shipo env set --runtime NPMRC` turns it back into an app variable.
+- A service that should reach a Postgres with fewer rights (reporting, a read-only worker): give it an account
+  of its own, `shipo db user add reporting --readonly [DB]` (waits until ready), then
+  `shipo env set DATABASE_URL='${{<db>.users.reporting.URL}}'`. `shipo db user list|credentials|rotate|rm`;
+  an account still referenced by a variable cannot be deleted (the error names the variables).
 - Everything you do is written in the project's journal under your key's name.
 - An agent key works in the workspace it was made in (the user's own, or a team's they belong to). Inviting,
   removing members and changing roles (`shipo members`) are the person's: do not try them with a key.
@@ -69,7 +78,13 @@ European servers. You act with an **agent key**: the user stays in control.
    pre_deploy = "npm run migrate"   # runs before the new version goes live
    healthcheck = "/health"
    port = 8080                      # the app listens on $PORT
+
+   [build]                          # in a monorepo, or with a Dockerfile not at the root
+   dockerfile = "docker/web.Dockerfile"   # from the source's root
+   context = "apps/web"                   # the folder the build sees
    ```
+   Per service without a shipo.toml: `shipo set dockerfile=docker/web.Dockerfile context=apps/web`
+   (or `update_service` with `{"dockerfile": …, "buildContext": …}`; `""` removes them).
 4. Cron jobs: one that only calls the app (Vercel-style `/api/cron/...`) needs no build:
    `shipo init <project> --service ping --cron "*/5 * * * *" --http '${{web.URL}}/api/cron/x'` (the internal
    address: no proxy timeout), with `CRON_SECRET` set by the user. One that runs the app's own code:
@@ -82,6 +97,16 @@ European servers. You act with an **agent key**: the user stays in control.
   deploy again. The previous version keeps serving: production is not down.
 - The app misbehaves: `logs` with `grep: "error"` and a `since` window (`30m`, `2h`), then `metrics`.
 - A bad version is live: `rollback` first, investigate after.
+
+## Testing against realistic data
+
+To try a change (a migration, a slow query) on data shaped like production's without seeing people's data,
+create an environment whose Postgres databases are an anonymized copy:
+`shipo environment new try-migration --data anonymized --expires 24h` (or `create_environment` with
+`data: "anonymized"` and `expiresIn`). E-mails, names, phones, addresses… are replaced by fake values that keep
+their format and stay the same across tables; `shipo environment anonymization` lists, column by column, what
+is replaced. It deletes itself when it expires (default 7 days with data, 30 days at most;
+`shipo environment list` shows when). `--data full` (a raw copy) is for people only: do not ask for it.
 
 ## Migrations
 

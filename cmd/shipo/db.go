@@ -49,7 +49,9 @@ const dbUsage = `usage:
   shipo db import NAME [--from web.DATABASE_URL]
                          copy the Postgres at that variable's URL into NAME, replacing its data
   shipo db add postgres --copy-from web.DATABASE_URL
-                         a new database holding a copy of the old one, linked once the copy is done`
+                         a new database holding a copy of the old one, linked once the copy is done
+  shipo db user list|add|credentials|rotate|rm …   Postgres accounts of their own (read-only or not),
+                         given to a service as ${{DB.users.NAME.URL}}: shipo db user for details`
 
 func dbCmd(args []string) error {
 	if len(args) == 0 {
@@ -80,6 +82,8 @@ func dbCmd(args []string) error {
 		return dbRestore(args[1:])
 	case "import":
 		return dbImportCmd(args[1:])
+	case "user", "users":
+		return dbUserCmd(args[1:])
 	}
 	return errors.New(dbUsage)
 }

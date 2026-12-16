@@ -63,6 +63,8 @@ type service struct {
 	RootDir             string     `json:"rootDir"`
 	CPUMillis           int32      `json:"cpuMillis"`
 	MemoryMB            int32      `json:"memoryMb"`
+	Dockerfile          *string    `json:"dockerfile"`   // relative to the source's root; nil: shipo.toml's [build], else ./Dockerfile
+	BuildContext        *string    `json:"buildContext"` // the folder the build sees; nil: shipo.toml's [build], else the root
 }
 
 // sleep says when the service sleeps, and whether it does now.
