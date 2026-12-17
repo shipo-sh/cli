@@ -46,7 +46,7 @@ European servers. You act with an **agent key**: the user stays in control.
 - An agent key works in the workspace it was made in (the user's own, or a team's they belong to). Inviting,
   removing members and changing roles (`shipo members`) are the person's: do not try them with a key.
 - Use the MCP tools, or the CLI with `SHIPO_TOKEN` set to an agent key (the user creates one with
-  `shipo keys create`). Never run `shipo token`, `shipo login` or `shipo approvals approve`, `shipo plans approve`: they are the
+  `shipo keys add`). Never run `shipo token`, `shipo login` or `shipo approvals approve`, `shipo plans approve`: they are the
   person's, and the CLI refuses them outside a person's terminal. Without `SHIPO_TOKEN` the CLI acts with the
   user's own login, where nothing waits for approval: then ask before any deletion.
 - Moving a project from another host with many variables: ask the user to run, in their own terminal,
