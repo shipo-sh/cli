@@ -86,6 +86,8 @@ European servers. You act with an **agent key**: the user stays in control.
    Any other ready-made image: `deploy_image`.
    Before risky work (a migration, a refactor on real-shaped data): `fork` (MCP) or `shipo fork TASK --pr N`: a copy
    of production with names and emails anonymized and its own addresses, deleted when the pull request is merged.
+   Before a migration on production: `rehearse` (MCP) or `shipo rehearse [--command C] [--deployment D]`: it runs on a
+   fresh anonymized copy and reports duration, changes and risks; read the risks before deploying.
    A key may have a monthly budget: a change beyond it is refused with `budget_exceeded`; then propose a plan
    (`propose_plan`) for a person to approve instead of retrying.
    A web service only the project's others call (an internal API): make it internal (`update_service` with

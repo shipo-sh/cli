@@ -64,6 +64,9 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo fork [TASK] [--pr 482]          a copy of production for one task: data anonymized, its own
        [--branch B] [--expires 7d]       addresses; it ends when the pull request is merged or closed
        [--data empty] [--use]            (or expires); --use links this folder to it
+  shipo rehearse [--command C]          run the migration (default: pre_deploy) on a fresh anonymized copy
+       [--deployment D] [--timeout 30]   of production first: duration, result, tables and columns changed,
+                                        risks (data lost, long locks); production is not touched
   shipo environment rm staging --yes    delete an environment and everything in it
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
@@ -231,6 +234,8 @@ func main() {
 		err = environmentCmd(args)
 	case "fork":
 		err = forkCmd(args)
+	case "rehearse":
+		err = rehearseCmd(args)
 	case "service", "services":
 		err = serviceCmd(args)
 	case "template", "templates":
