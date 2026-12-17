@@ -84,6 +84,10 @@ European servers. You act with an **agent key**: the user stays in control.
    `access_link`, `shipo service open NAME`), never open it yourself, and once they have set it up make it
    public (`update_service` with `{"private": false}`, or `shipo service public NAME`).
    Any other ready-made image: `deploy_image`.
+   Before risky work (a migration, a refactor on real-shaped data): `fork` (MCP) or `shipo fork TASK --pr N`: a copy
+   of production with names and emails anonymized and its own addresses, deleted when the pull request is merged.
+   A key may have a monthly budget: a change beyond it is refused with `budget_exceeded`; then propose a plan
+   (`propose_plan`) for a person to approve instead of retrying.
    A web service only the project's others call (an internal API): make it internal (`update_service` with
    `{"internal": true}`, `shipo service internal NAME` or `[deploy] internal = true`): no public address, never
    sleeps; callers use `${{NAME.URL}}`, never `${{NAME.PUBLIC_URL}}`. A long first start (install, migrations):

@@ -61,6 +61,9 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
        [--expires 7d]                    replaced) or full; it deletes itself after --expires (default 7d)
   shipo environment anonymization       what an anonymized copy replaces, column by column
   shipo environment use staging         this folder now deploys to that environment
+  shipo fork [TASK] [--pr 482]          a copy of production for one task: data anonymized, its own
+       [--branch B] [--expires 7d]       addresses; it ends when the pull request is merged or closed
+       [--data empty] [--use]            (or expires); --use links this folder to it
   shipo environment rm staging --yes    delete an environment and everything in it
   shipo env                             list variables
   shipo env set KEY=VALUE…              set variables (applied on the next deploy or redeploy)
@@ -130,7 +133,9 @@ Teams (a workspace is an account: yours, or one you were invited to)
 Agents (Claude Code, Cursor, Codex…)
   shipo keys add laptop --agent claude-code   a key for an agent, limited to this project
        [--project P] [--budget 50] [--days 90]  (give it to the agent as SHIPO_TOKEN)
-  shipo keys [list] | rm NAME           the keys; rm revokes one at once
+  shipo keys [list] | rm NAME           the keys (budget spent this month); rm revokes one at once
+  shipo keys budget NAME 20|off         how much of the offer it may take alone each month (about 4 € per
+                                        GB of memory on S); beyond it, it proposes a plan you approve
   shipo approvals [--all]               what agents asked for and wait on (deleting, domains, restores)
   shipo approvals approve|refuse ID     decide: approved, it runs now as the agent asked
   shipo plans [--all]                   plans agents propose: what they change, the risk, the cost
@@ -224,6 +229,8 @@ func main() {
 		err = projectCmd(args)
 	case "environment", "environments":
 		err = environmentCmd(args)
+	case "fork":
+		err = forkCmd(args)
 	case "service", "services":
 		err = serviceCmd(args)
 	case "template", "templates":

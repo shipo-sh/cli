@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -15,6 +16,7 @@ type agentKey struct {
 	Agent       string     `json:"agent"`
 	Project     *string    `json:"project"`
 	BudgetCents *int64     `json:"budgetCents"`
+	SpentCents  int64      `json:"spentCents"` // this month: what it added or enlarged, at the offer's rates
 	ExpiresAt   *time.Time `json:"expiresAt"`
 	RevokedAt   *time.Time `json:"revokedAt"`
 	LastUsedAt  *time.Time `json:"lastUsedAt"`
@@ -75,7 +77,7 @@ func keysCmd(args []string) error {
 			}
 			budget := ""
 			if k.BudgetCents != nil {
-				budget = fmt.Sprintf("  %.0f €/month", float64(*k.BudgetCents)/100)
+				budget = "  " + budgetText(k)
 			}
 			if k.RequirePlan {
 				budget += "  plans only"
@@ -123,6 +125,24 @@ func keysCmd(args []string) error {
 		fmt.Printf("✓ key %s for %s, limited to %s, until %s\n", out.Key.Name, out.Key.Agent, scope, out.Key.ExpiresAt.Local().Format("Jan 02 2006"))
 		fmt.Printf("  %s\n  shown once: give it to the agent as SHIPO_TOKEN. Deleting, domains and restores wait for your approval.\n", out.Token)
 		return nil
+	case "budget":
+		if len(args) != 3 {
+			return errors.New("usage: shipo keys budget NAME 20 (euros a month) | off")
+		}
+		b, err := budgetValue(args[2])
+		if err != nil {
+			return err
+		}
+		var k agentKey
+		if err := c.do("PATCH", "/v1/keys/"+args[1], map[string]any{"budgetEur": b}, &k); err != nil {
+			return err
+		}
+		if k.BudgetCents == nil {
+			fmt.Printf("✓ %s has no budget: it may take the whole offer on its own\n", k.Name)
+		} else {
+			fmt.Printf("✓ %s: %s; beyond it, it proposes a plan and a person approves\n", k.Name, budgetText(k))
+		}
+		return nil
 	case "require-plan", "plans-only":
 		if len(args) != 3 || (args[2] != "on" && args[2] != "off") {
 			return errors.New("usage: shipo keys require-plan NAME on|off")
@@ -147,7 +167,7 @@ func keysCmd(args []string) error {
 		fmt.Println("✓ revoked: the key stops working now")
 		return nil
 	}
-	return errors.New("usage: shipo keys [list] | add NAME [--agent …] [--project …] [--budget €] [--days N] [--require-plan] | require-plan NAME on|off | rm NAME")
+	return errors.New("usage: shipo keys [list] | add NAME [--agent …] [--project …] [--budget €] [--days N] [--require-plan] | budget NAME €|off | require-plan NAME on|off | rm NAME")
 }
 
 func approvalsCmd(args []string) error {
@@ -239,4 +259,24 @@ func describe(d map[string]any) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// budgetText: "4.00 € of 20 € spent this month".
+func budgetText(k agentKey) string {
+	if k.BudgetCents == nil {
+		return "no budget"
+	}
+	return fmt.Sprintf("%.2f € of %.0f € spent this month", float64(k.SpentCents)/100, float64(*k.BudgetCents)/100)
+}
+
+// budgetValue reads shipo keys budget's amount: euros a month, or off (nil: no budget).
+func budgetValue(v string) (*float64, error) {
+	if v == "off" || v == "none" {
+		return nil, nil
+	}
+	f, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(v), "€"), 64)
+	if err != nil || f < 0 {
+		return nil, fmt.Errorf("the budget is euros a month (20, 7.5) or off, not %q", v)
+	}
+	return &f, nil
 }
