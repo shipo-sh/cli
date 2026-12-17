@@ -45,7 +45,7 @@ func serviceCmd(args []string) error {
 		}
 		return fmt.Errorf("no service %s in %s (shipo service list)", args[1], l.Project)
 	}
-	if len(args) >= 1 && (args[0] == "open" || args[0] == "public" || args[0] == "private") {
+	if len(args) >= 1 && (args[0] == "open" || args[0] == "public" || args[0] == "private" || args[0] == "internal") {
 		var s *service
 		for i := range svcs {
 			if (len(args) == 2 && svcs[i].Slug == args[1]) || (len(args) == 1 && svcs[i].ID == l.ServiceID) {
@@ -58,23 +58,32 @@ func serviceCmd(args []string) error {
 		if s.Kind != "web" {
 			return fmt.Errorf("%s is a %s: it has no address", s.Slug, s.Kind)
 		}
+		var after service
 		switch args[0] {
 		case "open":
+			if s.Internal {
+				return fmt.Errorf("%s is internal: it has no public address (inside the project: %s); shipo service public %s gives it one", s.Slug, s.InternalURL, s.Slug)
+			}
 			return openService(c, *s)
 		case "public":
-			if err := c.do("PATCH", "/v1/services/"+s.ID, map[string]bool{"private": false}, nil); err != nil {
+			if err := c.do("PATCH", "/v1/services/"+s.ID, map[string]bool{"private": false, "internal": false}, &after); err != nil {
 				return err
 			}
-			fmt.Printf("✓ %s is public: anyone can open %s\n", s.Slug, s.URL)
+			fmt.Printf("✓ %s is public: anyone can open %s\n", s.Slug, after.URL)
+		case "internal":
+			if err := c.do("PATCH", "/v1/services/"+s.ID, map[string]bool{"internal": true}, &after); err != nil {
+				return err
+			}
+			fmt.Printf("✓ %s is internal: no public address; the project's services call %s (${{%s.URL}}); it never sleeps\n", s.Slug, after.InternalURL, s.Slug)
 		case "private":
-			if err := c.do("PATCH", "/v1/services/"+s.ID, map[string]bool{"private": true}, nil); err != nil {
+			if err := c.do("PATCH", "/v1/services/"+s.ID, map[string]bool{"private": true, "internal": false}, nil); err != nil {
 				return err
 			}
 			fmt.Printf("✓ %s is private: only your access links open it (shipo service open %s); earlier links no longer work\n", s.Slug, s.Slug)
 		}
 		return nil
 	}
-	return errors.New("usage: shipo service [list] | open|public|private [NAME] | rm NAME --yes")
+	return errors.New("usage: shipo service [list] | open|public|private|internal [NAME] | rm NAME --yes")
 }
 
 // openService opens the service in the browser; a private one through a fresh access link, which

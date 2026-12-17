@@ -44,6 +44,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo service [list] | rm NAME        the project's services; rm deletes one (databases stay)
   shipo service open [NAME]             open a service in the browser (a private one with an access link)
   shipo service public|private [NAME]   who can open it: anyone, or only your access links
+  shipo service internal [NAME]         no public address: only the project's services reach it (${{NAME.URL}});
+                                        never sleeps; shipo service public NAME gives its address back
   shipo logs [-f] [--tail N]            the app's logs
   shipo logs --since 2h [--grep TEXT]   past logs (14 days), instances gone since included
   shipo logs --db NAME [--since 1d]     a database's logs
@@ -84,6 +86,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo set healthcheck=/health         live only once this path answers (empty: removed)
   shipo set predeploy="npm run migrate" run before each new version goes live (empty: removed)
   shipo set timeout=8h                  cron: how long a run may last, 1m to 12h (also seconds; 0: the default 1h)
+  shipo set timeout=15m                 web, worker: how long a new version may take to start (first install,
+                                        migrations), 1m to 30m (0: the default 5m)
   shipo set scratch=20GB                a temporary disk at /work ($SHIPO_SCRATCH_DIR) for downloads and unpacking,
                                         1 to 50 GB, emptied at each run or restart (0: none)
   shipo set dockerfile=docker/web.Dockerfile context=apps/web   the Dockerfile to build with and the
@@ -1014,7 +1018,7 @@ func parseTimeout(v string) (int, error) {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d <= 0 || d%time.Second != 0 {
-		return 0, fmt.Errorf("timeout is a duration (timeout=8h, 90m) or a number of seconds, 1m to 12h; 0 for the default hour")
+		return 0, fmt.Errorf("timeout is a duration (timeout=8h, 90m) or a number of seconds: cron 1m to 12h, web or worker 1m to 30m; 0 for the default")
 	}
 	return int(d / time.Second), nil
 }

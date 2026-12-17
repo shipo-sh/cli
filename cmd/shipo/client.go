@@ -57,6 +57,8 @@ type service struct {
 	SleepAfter          *int32     `json:"sleepAfter"`
 	SleepingSince       *time.Time `json:"sleepingSince"`
 	PrivateSince        *time.Time `json:"privateSince"`
+	Internal            bool       `json:"internal"`    // web: no public address, only InternalURL in the project
+	InternalURL         string     `json:"internalUrl"` // web: what the project's other services call (${{slug.URL}})
 	Schedule            *string    `json:"schedule"`
 	GitRepo             *string    `json:"gitRepo"`
 	GitBranch           *string    `json:"gitBranch"`
@@ -69,8 +71,14 @@ type service struct {
 	ScratchGB           *int32     `json:"scratchGb"`      // a temporary disk at /work ($SHIPO_SCRATCH_DIR); nil: none
 }
 
-// timeout says how long a cron run may last.
+// timeout says how long a cron run may last, or how long a new version may take to start.
 func (s service) timeout() string {
+	if s.Kind != "cron" {
+		if s.TimeoutSeconds == nil || *s.TimeoutSeconds == 0 {
+			return "timeout: 5m for a new version to start (the default)"
+		}
+		return "timeout: " + shortDuration(time.Duration(*s.TimeoutSeconds)*time.Second) + " for a new version to start"
+	}
 	if s.TimeoutSeconds == nil || *s.TimeoutSeconds == 0 {
 		return "timeout: 1h per run (the default)"
 	}
@@ -142,6 +150,9 @@ func (s service) where() string {
 		return "worker (no address)"
 	case "cron":
 		return "cron " + deref(s.Schedule) + " (UTC)"
+	}
+	if s.Internal {
+		return "internal " + s.InternalURL + " (no public address: only the project's services reach it)"
 	}
 	if s.PrivateSince != nil {
 		return s.URL + " (private)"

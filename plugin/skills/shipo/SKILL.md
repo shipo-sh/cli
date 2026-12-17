@@ -84,6 +84,10 @@ European servers. You act with an **agent key**: the user stays in control.
    `access_link`, `shipo service open NAME`), never open it yourself, and once they have set it up make it
    public (`update_service` with `{"private": false}`, or `shipo service public NAME`).
    Any other ready-made image: `deploy_image`.
+   A web service only the project's others call (an internal API): make it internal (`update_service` with
+   `{"internal": true}`, `shipo service internal NAME` or `[deploy] internal = true`): no public address, never
+   sleeps; callers use `${{NAME.URL}}`, never `${{NAME.PUBLIC_URL}}`. A long first start (install, migrations):
+   `[deploy] timeout = "15m"` (`shipo set timeout=15m`, up to 30m; default 5m).
    A Docker Compose file (`compose.yaml`, `docker-compose.yml`) of ready-made images: first
    `shipo up -f compose.yaml --dry-run` (or `--project P` outside a linked folder): it prints the plan, makes
    nothing: services and their addresses, Postgres/MySQL/Redis images turned into managed databases, volumes,
