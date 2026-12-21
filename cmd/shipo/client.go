@@ -233,8 +233,8 @@ func withWorkspace(c *client, saved string) (*client, error) {
 }
 
 type workspace struct {
-	ID    string `json:"id"`
-	Owner string `json:"owner"`
+	ID    string   `json:"id"`
+	Owner string   `json:"owner"`
 	Role  roleName `json:"role"`
 }
 
