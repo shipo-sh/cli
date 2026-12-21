@@ -235,7 +235,7 @@ func withWorkspace(c *client, saved string) (*client, error) {
 type workspace struct {
 	ID    string `json:"id"`
 	Owner string `json:"owner"`
-	Role  string `json:"role"`
+	Role  roleName `json:"role"`
 }
 
 // resolveWorkspace turns an owner's e-mail (or an id) into a workspace id you belong to.

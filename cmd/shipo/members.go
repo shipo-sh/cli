@@ -12,7 +12,7 @@ import (
 type member struct {
 	ID    string    `json:"id"`
 	Email string    `json:"email"`
-	Role  string    `json:"role"`
+	Role  roleName    `json:"role"`
 	Since time.Time `json:"since"`
 }
 
@@ -21,7 +21,7 @@ type invitation struct {
 	Workspace string    `json:"workspace"`
 	Owner     string    `json:"owner"`
 	Email     string    `json:"email"`
-	Role      string    `json:"role"`
+	Role      roleName    `json:"role"`
 	InvitedBy *string   `json:"invitedBy"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
