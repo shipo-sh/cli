@@ -34,6 +34,12 @@ European servers. You act with an **agent key**: the user stays in control.
   reaches the build as a BuildKit secret, never the running app nor the image: in the Dockerfile,
   `RUN --mount=type=secret,id=NPMRC,target=/root/.npmrc npm ci`. `shipo env` marks it `(build only)`;
   `shipo env set --runtime NPMRC` turns it back into an app variable.
+- A front-end variable the build inlines (`NEXT_PUBLIC_…`, `VITE_…`) that a Dockerfile reads as `ARG X`: it must
+  reach builds and be **public**, `shipo env public --build X` (MCP `set_env` with `visibility`). Making a
+  variable public waits for a person's approval (the CLI prints the approval id and waits; `--no-wait` returns
+  at once): never ask for it on a real secret, its value ends up in the image and in the code sent to browsers.
+  Otherwise read it as a secret: `RUN --mount=type=secret,id=X,env=X,required=true <cmd>`.
+  `shipo env private X` makes it secret again (no approval). `shipo env` marks public ones `(public)`.
 - A service that should reach a Postgres with fewer rights (reporting, a read-only worker): give it an account
   of its own, `shipo db user add reporting --readonly [DB]` (waits until ready), then
   `shipo env set DATABASE_URL='${{<db>.users.reporting.URL}}'`. `shipo db user list|credentials|rotate|rm`;
@@ -128,7 +134,12 @@ European servers. You act with an **agent key**: the user stays in control.
 ## When something fails
 
 - A deploy failed: `list_deployments`, then `get_build_logs` for the failed one. Fix the cause in the code and
-  deploy again. The previous version keeps serving: production is not down.
+  deploy again. The previous version keeps serving: production is not down. Read the build log's
+  `==> Warning:` lines first (an `ARG` without value, a front-end variable the build does not get).
+- `MISSING_VARIABLES`: the code's `shipo.toml` lists `required_variables` the service lacks; nothing was built.
+  `shipo up` prints the names, their hints and the `shipo env set NAME=…` to run; `shipo status` (MCP `status`,
+  `missingVariables`) lists them too. A value only the user knows: ask them to set it; a database's or
+  another service's: a reference (`${{<db>.URL}}`). Never take the name out of the file to get past it.
 - The app misbehaves: `logs` with `grep: "error"` and a `since` window (`30m`, `2h`), then `metrics`.
 - A bad version is live: `rollback` first, investigate after.
 

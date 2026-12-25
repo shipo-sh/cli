@@ -34,5 +34,5 @@ skill that teaches Claude Code to deploy safely.
 
 Or only the MCP server: `claude mcp add --transport http shipo https://mcp.shipo.sh`.
 
-Agents act with their own key: deleting, domains and restores wait for your approval
+Agents act with their own key: deleting, domains, restores and making a variable public wait for your approval
 (`shipo approvals`), secrets are never shown to them, and everything they do is in `shipo journal`.
