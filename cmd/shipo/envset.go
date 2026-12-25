@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -8,11 +10,14 @@ import (
 )
 
 // envVar is a service's variable as GET /env?detail=true gives it. A build-only one reaches the
-// build as a BuildKit secret (RUN --mount=type=secret,id=KEY), never the running service.
+// build as a BuildKit secret (RUN --mount=type=secret,id=KEY), never the running service. A
+// public one also reaches a Dockerfile build as a build argument (ARG).
 type envVar struct {
-	Key       string `json:"key"`
-	Value     string `json:"value"`
-	BuildOnly bool   `json:"buildOnly"`
+	Key        string `json:"key"`
+	Value      string `json:"value"`
+	BuildOnly  bool   `json:"buildOnly"`
+	Scope      string `json:"scope"`      // runtime, build or build+runtime
+	Visibility string `json:"visibility"` // secret (the default) or public
 }
 
 const envSetUsage = `usage: shipo env set KEY=VALUE… [--build-only | --runtime] [--from-file KEY=PATH]
@@ -104,8 +109,15 @@ func envSetPatch(args []string, readFile func(string) ([]byte, error)) (patch ma
 func printEnvVars(w io.Writer, vars []envVar) {
 	for _, v := range vars {
 		line := v.Key + "=" + v.Value
+		var marks []string
 		if v.BuildOnly {
-			line += "   (build only)"
+			marks = append(marks, "build only")
+		}
+		if v.Visibility == "public" {
+			marks = append(marks, "public")
+		}
+		if len(marks) > 0 {
+			line += "   (" + strings.Join(marks, ", ") + ")"
 		}
 		fmt.Fprintln(w, line)
 	}
@@ -138,4 +150,83 @@ func envSet(c *client, path string, shared bool, args []string) error {
 	}
 	fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
 	return nil
+}
+
+const envVisibilityUsage = `usage: shipo env public KEY… [--build] [--no-wait] | shipo env private KEY…
+  public     a Dockerfile build also gets it as a build argument (ARG KEY): its value shows in the
+             image's history and in the code sent to browsers; never for a real secret
+  --build    also give it to builds (scope build+runtime), e.g. NEXT_PUBLIC_…, VITE_…
+  --no-wait  an agent key's request waits for a person's approval: print it and return
+  private    a BuildKit secret only again (no approval needed)`
+
+// envVisibility runs shipo env public|private KEY…: PATCH …/env {"KEY": {"visibility": …}}
+// (a service's variables or the project's shared ones). An agent key's request to make a
+// variable public is held for a person's approval: waited for, or not with --no-wait.
+func envVisibility(c *client, path string, public bool, args []string) error {
+	fs := flag.NewFlagSet("env public", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	build := fs.Bool("build", false, "")
+	noWait := fs.Bool("no-wait", false, "")
+	if err := fs.Parse(reorder(fs, args)); err != nil || fs.NArg() == 0 || (!public && (*build || *noWait)) {
+		return errors.New(envVisibilityUsage)
+	}
+	vis := "secret"
+	if public {
+		vis = "public"
+	}
+	patch := map[string]any{}
+	for _, k := range fs.Args() {
+		if !envKey.MatchString(k) {
+			return fmt.Errorf("%q is not a variable name (shipo env %s KEY, without a value)", k, vis)
+		}
+		change := map[string]any{"visibility": vis}
+		if *build {
+			change["scope"] = "build+runtime"
+		}
+		patch[k] = change
+	}
+	c.noWait = *noWait
+	var out struct {
+		Variables []envVar `json:"variables"`
+		Warnings  []string `json:"warnings"`
+	}
+	if err := c.do("PATCH", path, patch, &out); err != nil {
+		var held heldError
+		if errors.As(err, &held) {
+			fmt.Fprintln(os.Stderr, "   not waiting (--no-wait): it applies once approved; shipo approvals lists it")
+			return nil
+		}
+		return err
+	}
+	printEnvVars(os.Stdout, out.Variables)
+	fmt.Println()
+	scope := map[string]string{}
+	for _, v := range out.Variables {
+		scope[v.Key] = v.Scope
+	}
+	names := strings.Join(fs.Args(), ", ")
+	if public {
+		fmt.Printf("✓ %s public: a Dockerfile build also gets %s as a build argument (ARG); the value shows in the image's history and in the code sent to browsers\n",
+			isAre(names, fs.NArg()), itThem(fs.NArg()))
+		for _, k := range fs.Args() {
+			if scope[k] == "runtime" {
+				fmt.Printf("  %s is runtime only: builds do not get it, public or not; shipo env public --build %s gives it to builds too\n", k, k)
+			}
+		}
+	} else {
+		fmt.Printf("✓ %s secret: a build gets %s as a BuildKit secret only\n", isAre(names, fs.NArg()), itThem(fs.NArg()))
+	}
+	for _, w := range out.Warnings {
+		fmt.Printf("%s %s\n", warnMark(), w)
+	}
+	fmt.Println("applied from the next build: shipo up")
+	return nil
+}
+
+// isAre: "A is", "A, B are".
+func isAre(names string, n int) string {
+	if n == 1 {
+		return names + " is"
+	}
+	return names + " are"
 }

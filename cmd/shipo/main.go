@@ -40,7 +40,8 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
                                         volumes, variables rewritten, warnings; nothing made
   shipo up -f compose.yaml [--yes]      then deploy it (asks first; --yes for agents and CI) [--project P]
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
-  shipo status                          the service and its latest deployments
+  shipo status                          the service and its latest deployments, and the variables its
+                                        shipo.toml requires (required_variables) that it lacks
   shipo service [list] | rm NAME        the project's services; rm deletes one (databases stay)
   shipo service open [NAME]             open a service in the browser (a private one with an access link)
   shipo service public|private [NAME]   who can open it: anyone, or only your access links
@@ -75,6 +76,12 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
        [--from-file NPMRC=$HOME/.npmrc]  …the value read from a file
   shipo env set --runtime NPMRC         back to a variable of the running app (the list marks "(build only)")
   shipo env unset KEY…                  remove variables
+  shipo env public KEY… [--build]       a Dockerfile build also gets it as a build argument (ARG KEY): for
+                                        NEXT_PUBLIC_…, VITE_…, never a real secret (its value shows in the image
+                                        and in the code sent to browsers); --build also gives it to builds
+                                        (build+runtime); an agent's request waits for a person (--no-wait: don't)
+  shipo env private KEY…                a BuildKit secret only again
+  shipo env --service NAME …            another service's variables than this folder's
   shipo env import .env | -             set every variable of a .env file (or stdin), names shown, values never
                                         (left out: the previous host's own, VERCEL_*, RAILWAY_*…; --all keeps them)
   shipo env --shared [set|unset …]      the project's shared variables
@@ -544,7 +551,7 @@ func up(args []string) error {
 
 	var d deployment
 	if err := c.doRaw("POST", "/v1/services/"+l.ServiceID+"/deployments", "application/gzip", archive, &d); err != nil {
-		return err
+		return asMissing(err)
 	}
 	fmt.Printf("→ deployment %s\n", d.ID)
 	if *detach {
@@ -560,7 +567,7 @@ func up(args []string) error {
 func followBuild(c *client, id string) {
 	seen := 0
 	for try := 0; ; try++ {
-		n, err := c.streamFrom("/v1/deployments/"+id+"/logs?follow=1", "  │ ", seen)
+		n, err := c.streamFrom("/v1/deployments/"+id+"/logs?follow=1", buildPrefix, seen, buildLine(stdoutColor()))
 		seen = max(seen, n)
 		if err == nil {
 			return
@@ -596,6 +603,10 @@ func waitDeployment(c *client, l link, id string) error {
 			reason := ""
 			if d.Error != nil {
 				reason = *d.Error
+			}
+			if msg, ok := strings.CutPrefix(reason, missingVariablesCode+": "); ok {
+				// The message names the variables and how to set them: no logs to read.
+				return fmt.Errorf("deployment %s %s: %s", id, d.Status, msg)
 			}
 			return fmt.Errorf("deployment %s %s: %s\n  the previous version is still serving; logs: shipo logs", id, d.Status, reason)
 		}
@@ -648,6 +659,7 @@ func status() error {
 		}
 		fmt.Printf("git: github.com/%s, branch %s%s: each push deploys\n", *svc.GitRepo, deref(svc.GitBranch), dir)
 	}
+	printMissing(svc.MissingVariables)
 	fmt.Println()
 	if len(ds) == 0 {
 		fmt.Println("no deployment yet: shipo up")
@@ -705,7 +717,7 @@ func logs(args []string) error {
 			followBuild(c, id)
 			return nil
 		}
-		return c.stream("/v1/deployments/"+id+"/logs", "  │ ")
+		return c.streamBuild("/v1/deployments/" + id + "/logs")
 	}
 	q := url.Values{"tail": {strconv.Itoa(*tail)}}
 	if *follow {
@@ -743,10 +755,24 @@ func envCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	path := "/v1/services/" + l.ServiceID + "/env"
+	// --service NAME: another service of the project than the folder's.
+	svcName, args, err := cutFlag(args, "service")
+	if err != nil {
+		return err
+	}
+	id := l.ServiceID
+	if svcName != "" {
+		if id, err = serviceID(c, l, svcName); err != nil {
+			return err
+		}
+	}
+	path := "/v1/services/" + id + "/env"
 	// --shared: the project's shared variables, referenced by any service as ${{shared.KEY}}.
 	shared := len(args) > 0 && args[0] == "--shared"
 	if shared {
+		if svcName != "" {
+			return errors.New("--shared and --service: shared variables belong to the project")
+		}
 		path, args = "/v1/projects/"+l.Project+"/env", args[1:]
 	}
 	var env map[string]string
@@ -767,6 +793,8 @@ func envCmd(args []string) error {
 		return envSet(c, path, shared, args[1:])
 	case args[0] == "import":
 		return envImport(c, path, args[1:])
+	case args[0] == "public" || args[0] == "private":
+		return envVisibility(c, path, args[0] == "public", args[1:])
 	case args[0] == "unset" && len(args) > 1:
 		patch := map[string]*string{}
 		for _, k := range args[1:] {
@@ -786,7 +814,7 @@ func envCmd(args []string) error {
 		}
 		defer fmt.Println("\napplied on the next deploy; to apply now: shipo redeploy")
 	default:
-		return errors.New("usage: shipo env [set KEY=VALUE… [--build-only|--runtime] [--from-file KEY=PATH]|unset KEY…|import FILE|-]")
+		return errors.New("usage: shipo env [--shared | --service NAME] [set KEY=VALUE… [--build-only|--runtime] [--from-file KEY=PATH]|unset KEY…|import FILE|-|public [--build] [--no-wait] KEY…|private KEY…]")
 	}
 	for _, k := range sortedKeys(env) {
 		fmt.Printf("%s=%s\n", k, env[k])

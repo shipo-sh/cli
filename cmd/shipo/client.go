@@ -69,6 +69,9 @@ type service struct {
 	BuildContext        *string    `json:"buildContext"`   // the folder the build sees; nil: shipo.toml's [build], else the root
 	TimeoutSeconds      *int32     `json:"timeoutSeconds"` // cron: how long a run may last; nil: the default hour
 	ScratchGB           *int32     `json:"scratchGb"`      // a temporary disk at /work ($SHIPO_SCRATCH_DIR); nil: none
+	// MissingVariables: what the shipo.toml of its latest build requires (required_variables)
+	// that it does not have; its next deployment fails with MISSING_VARIABLES until they are set.
+	MissingVariables []requiredVariable `json:"missingVariables"`
 }
 
 // timeout says how long a cron run may last, or how long a new version may take to start.
@@ -312,11 +315,14 @@ type client struct {
 	api, token string
 	workspace  string // sent as Shipo-Workspace; empty: your own (or an agent key's)
 	explicit   bool   // chosen by --workspace or SHIPO_WORKSPACE: wins over the folder's link
+	noWait     bool   // a request held for a person's approval returns heldError, not waited for
 }
 
 type httpError struct {
 	status int
 	msg    string
+	code   string // the API's stable code, when it gives one (MISSING_VARIABLES)
+	body   string // the error's JSON, for the codes that carry more (missing); a string keeps httpError comparable
 }
 
 func (e httpError) Error() string { return e.msg }
@@ -352,12 +358,13 @@ func (c *client) doRaw(method, path, contentType string, body []byte, out any) e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		var e struct{ Error string }
-		json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&e)
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		var e struct{ Error, Code string }
+		json.Unmarshal(data, &e)
 		if e.Error == "" {
 			e.Error = resp.Status
 		}
-		return httpError{resp.StatusCode, e.Error}
+		return httpError{status: resp.StatusCode, msg: e.Error, code: e.Code, body: string(data)}
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -369,6 +376,10 @@ func (c *client) doRaw(method, path, contentType string, body []byte, out any) e
 			URL      string    `json:"url"`
 		}
 		if json.Unmarshal(data, &held) == nil && held.Approval != nil && held.Approval.ID != "" {
+			if c.noWait {
+				printHeld(*held.Approval, held.URL)
+				return heldError{*held.Approval}
+			}
 			if data, err = c.waitApproval(*held.Approval, held.URL); err != nil {
 				return err
 			}
@@ -383,11 +394,8 @@ func (c *client) doRaw(method, path, contentType string, body []byte, out any) e
 // waitApproval waits while a person decides on a request this agent key made, and returns what
 // the request answered once approved.
 func (c *client) waitApproval(a approval, link string) ([]byte, error) {
-	fmt.Fprintf(os.Stderr, "✋ %s needs a person's approval (%s).\n", a.Summary, a.ID)
-	if link != "" {
-		fmt.Fprintf(os.Stderr, "   They decide at %s\n", link)
-	}
-	fmt.Fprintf(os.Stderr, "   or with: shipo approvals approve %s   (or refuse)\n   waiting…\n", a.ID)
+	printHeld(a, link)
+	fmt.Fprintln(os.Stderr, "   waiting…")
 	deadline := time.Now().Add(24 * time.Hour)
 	for time.Now().Before(deadline) {
 		if err := c.do("GET", "/v1/approvals/"+a.ID+"?wait=60", nil, &a); err != nil {
@@ -410,15 +418,40 @@ func (c *client) waitApproval(a approval, link string) ([]byte, error) {
 	return nil, errors.New("no decision after 24 hours")
 }
 
+// printHeld says what waits for a person's approval, and where they decide.
+func printHeld(a approval, link string) {
+	fmt.Fprintf(os.Stderr, "✋ %s needs a person's approval (%s).\n", a.Summary, a.ID)
+	if link != "" {
+		fmt.Fprintf(os.Stderr, "   They decide at %s\n", link)
+	}
+	fmt.Fprintf(os.Stderr, "   or with: shipo approvals approve %s   (or refuse)\n", a.ID)
+}
+
+// heldError: a request held for a person's approval, not waited for (client.noWait).
+type heldError struct{ approval approval }
+
+func (e heldError) Error() string {
+	return "waiting for a person's approval (" + e.approval.ID + "): it runs as soon as they approve"
+}
+
 // stream prints a streamed text response line by line.
 func (c *client) stream(path, prefix string) error {
-	_, err := c.streamFrom(path, prefix, 0)
+	_, err := c.streamFrom(path, prefix, 0, nil)
+	return err
+}
+
+// buildPrefix starts each line of a build's logs.
+const buildPrefix = "  │ "
+
+// streamBuild prints a build's logs, its warnings standing out (buildLine).
+func (c *client) streamBuild(path string) error {
+	_, err := c.streamFrom(path, buildPrefix, 0, buildLine(stdoutColor()))
 	return err
 }
 
 // streamFrom prints the stream's lines after the first skip ones (a reconnection, the beginning
-// already shown), and returns how many lines it read in all.
-func (c *client) streamFrom(path, prefix string, skip int) (int, error) {
+// already shown), each through format when given, and returns how many lines it read in all.
+func (c *client) streamFrom(path, prefix string, skip int, format func(string) string) (int, error) {
 	req, err := http.NewRequest("GET", c.api+path, nil)
 	if err != nil {
 		return 0, err
@@ -430,14 +463,18 @@ func (c *client) streamFrom(path, prefix string, skip int) (int, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return 0, httpError{resp.StatusCode, resp.Status}
+		return 0, httpError{status: resp.StatusCode, msg: resp.Status}
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	n := 0
 	for sc.Scan() {
 		if n++; n > skip {
-			fmt.Println(prefix + sc.Text())
+			line := sc.Text()
+			if format != nil {
+				line = format(line)
+			}
+			fmt.Println(prefix + line)
 		}
 	}
 	return n, sc.Err()
@@ -566,7 +603,7 @@ func (c *client) download(path string, w io.Writer) (int64, error) {
 		if e.Error == "" {
 			e.Error = resp.Status
 		}
-		return 0, httpError{resp.StatusCode, e.Error}
+		return 0, httpError{status: resp.StatusCode, msg: e.Error}
 	}
 	n, err := io.Copy(w, resp.Body)
 	if err == nil && resp.ContentLength >= 0 && n != resp.ContentLength {

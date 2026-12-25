@@ -3,8 +3,10 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"runtime"
+	"strings"
 )
 
 func serviceCmd(args []string) error {
@@ -17,12 +19,21 @@ func serviceCmd(args []string) error {
 		return err
 	}
 	if len(args) == 0 || args[0] == "list" {
+		missing := false
 		for _, s := range svcs {
 			mark := "  "
 			if s.ID == l.ServiceID {
 				mark = "→ "
 			}
-			fmt.Printf("%s%-16s %-8s %s\n", mark, s.Slug, s.Kind, s.where())
+			line := fmt.Sprintf("%s%-16s %-8s %s", mark, s.Slug, s.Kind, s.where())
+			if len(s.MissingVariables) > 0 {
+				line += fmt.Sprintf("   %s missing %s", warnMark(), missingNames(s.MissingVariables))
+				missing = true
+			}
+			fmt.Println(line)
+		}
+		if missing {
+			fmt.Println("\na service missing variables fails its next deployment until they are set: shipo env --service NAME set KEY=…")
 		}
 		return nil
 	}
@@ -107,4 +118,38 @@ func openService(c *client, s service) error {
 	openBrowser(u)
 	fmt.Printf("✓ opening %s in your browser\n", s.URL)
 	return nil
+}
+
+// serviceID finds a service of the folder's project by name (or id).
+func serviceID(c *client, l link, name string) (string, error) {
+	var svcs []service
+	if err := c.do("GET", "/v1/projects/"+url.PathEscape(l.Project)+"/services", nil, &svcs); err != nil {
+		return "", err
+	}
+	for _, s := range svcs {
+		if s.Slug == name || s.ID == name {
+			return s.ID, nil
+		}
+	}
+	return "", fmt.Errorf("no service %q in %s (shipo service list)", name, l.Project)
+}
+
+// cutFlag takes --name VALUE (or --name=VALUE) out of args, wherever it is.
+func cutFlag(args []string, name string) (string, []string, error) {
+	var value string
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if v, ok := strings.CutPrefix(args[i], "--"+name+"="); ok {
+			value = v
+		} else if args[i] == "--"+name {
+			if i+1 >= len(args) {
+				return "", nil, fmt.Errorf("--%s takes a value", name)
+			}
+			value = args[i+1]
+			i++
+		} else {
+			out = append(out, args[i])
+		}
+	}
+	return value, out, nil
 }
