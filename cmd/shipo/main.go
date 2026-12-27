@@ -40,6 +40,10 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
                                         volumes, variables rewritten, warnings; nothing made
   shipo up -f compose.yaml [--yes]      then deploy it (asks first; --yes for agents and CI) [--project P]
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
+  shipo image login ghcr.io --username U --password-stdin   a private image: the registry login it is
+                                        read and pulled with (ghcr.io: a token with read:packages), checked,
+                                        stored encrypted, never shown; then shipo up --image ghcr.io/org/app:tag
+                                        (shipo image: show it; shipo image logout: remove it)
   shipo status                          the service and its latest deployments, and the variables its
                                         shipo.toml requires (required_variables) that it lacks; a cron
                                         service's recent runs: pending (no machine yet), running, succeeded,
@@ -129,7 +133,12 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo git connect OWNER/REPO          deploy on every push, a preview per pull request
        [--branch main] [--dir apps/web]  (disconnect to stop)
   shipo db add postgres [--instances N] create a managed Postgres and give DATABASE_URL to this service
+  shipo db add redis --cache            a Redis that evicts its least recently used keys when full (a cache)
   shipo db list | link | unlink | rm    manage the project's databases
+  shipo db set NAME memory=2GB          a database's memory per instance, 256 MB to 8 GB (Postgres: connections
+                                        and buffers follow; restarts replicas first, then switches over the
+                                        primary; MySQL, Redis: restart on their disk, about 30 s)
+  shipo db set NAME eviction=allkeys-lru|noeviction   Redis: a cache, or writes fail when full (the default)
   shipo db user add NAME [--readonly] [DB]   a Postgres account of its own, given to a service as
                                         ${{DB.users.NAME.URL}} (list, credentials, rotate, rm)
 
@@ -270,6 +279,8 @@ func main() {
 		err = domainCmd(args)
 	case "db":
 		err = dbCmd(args)
+	case "image", "images":
+		err = imageCmd(args, os.Stdin, os.Stdout)
 	case "egress-ips", "egress":
 		err = egressCmd(args, os.Stdout, os.Stderr)
 	case "token":
