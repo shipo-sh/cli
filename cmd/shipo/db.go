@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -59,6 +60,9 @@ const dbUsage = `usage:
   shipo db restore NAME [--backup BACKUP] [--name NEW]
                          MySQL, Redis: create a NEW database from one backup (default: the latest)
                          the original is never touched
+  shipo db trash         deleted Postgres databases whose backups are still kept (30 days)
+  shipo db restore --deleted NAME [--to TIME] [--name NEW]
+                         a NEW database from a deleted one's backups (as it was when deleted, or at TIME)
   shipo db import NAME [--from web.DATABASE_URL]
                          copy the Postgres at that variable's URL into NAME, replacing its data
                          progress shown as it goes; hours for a big one: Ctrl-C stops following
@@ -97,6 +101,8 @@ func dbCmd(args []string) error {
 		return dbBackupNow(args[1:])
 	case "restore":
 		return dbRestore(args[1:])
+	case "trash":
+		return dbTrash(args[1:], os.Stdout)
 	case "import":
 		return dbImportCmd(args[1:])
 	case "user", "users":
@@ -714,13 +720,17 @@ func dbRestore(args []string) error {
 	to := fs.String("to", "", "Postgres: point in time, RFC 3339 (default: as late as the backups reach)")
 	backup := fs.String("backup", "", "MySQL, Redis: the backup to restore, from shipo db backups NAME (default: the latest)")
 	name := fs.String("name", "", "name of the new database")
+	deleted := fs.Bool("deleted", false, "NAME is a deleted Postgres database (shipo db trash lists them)")
 	fs.Parse(reorder(fs, args))
 	if fs.NArg() != 1 {
-		return errors.New("usage: shipo db restore NAME [--to TIME | --backup BACKUP] [--name NEW]")
+		return errors.New("usage: shipo db restore NAME [--to TIME | --backup BACKUP] [--name NEW]\n       shipo db restore --deleted NAME [--to TIME] [--name NEW]")
 	}
 	c, l, err := linked()
 	if err != nil {
 		return err
+	}
+	if *deleted {
+		return dbRestoreDeleted(c, l, fs.Arg(0), *to, *backup, *name)
 	}
 	from, err := findDatabase(c, l, fs.Arg(0))
 	if err != nil {
@@ -753,6 +763,71 @@ func dbRestore(args []string) error {
 		return err
 	}
 	fmt.Printf("  %s is untouched. To switch this service to the restored data:\n  shipo db unlink %s && shipo db link %s\n", from.Slug, from.Slug, d.Slug)
+	return nil
+}
+
+// deletedDatabase is a deleted database whose backups are kept (GET …/databases/trash).
+type deletedDatabase struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Slug         string    `json:"slug"`
+	Engine       string    `json:"engine"`
+	StorageGB    int32     `json:"storageGb"`
+	DeletedAt    time.Time `json:"deletedAt"`
+	RestoreUntil time.Time `json:"restoreUntil"`
+}
+
+// dbTrash lists the project's deleted databases that can still be restored.
+func dbTrash(args []string, w io.Writer) error {
+	if len(args) != 0 {
+		return errors.New("usage: shipo db trash")
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	var ds []deletedDatabase
+	if err := c.do("GET", "/v1/projects/"+url.PathEscape(l.Project)+"/databases/trash", nil, &ds); err != nil {
+		return err
+	}
+	printDeletedDatabases(w, ds)
+	return nil
+}
+
+func printDeletedDatabases(w io.Writer, ds []deletedDatabase) {
+	if len(ds) == 0 {
+		fmt.Fprintln(w, "no deleted database can be restored (their backups are kept 30 days, none once the project's trash is emptied)")
+		return
+	}
+	for _, d := range ds {
+		fmt.Fprintf(w, "%-20s %-9s %3d GB  deleted %s, restorable until %s\n", d.Slug, d.Engine, d.StorageGB,
+			d.DeletedAt.Local().Format("Jan 2 15:04"), d.RestoreUntil.Local().Format("Jan 2 15:04"))
+	}
+	fmt.Fprintln(w, "\nshipo db restore --deleted NAME [--to TIME] [--name NEW]: a new database from its backups")
+}
+
+// dbRestoreDeleted makes a new database from a deleted one's backups (Postgres).
+func dbRestoreDeleted(c *client, l link, ref, to, backup, name string) error {
+	if backup != "" {
+		return errors.New("a deleted database is restored to a point in time: use --to TIME (or nothing for its last moment)")
+	}
+	body := map[string]any{"name": name}
+	if to != "" {
+		t, err := time.Parse(time.RFC3339, to)
+		if err != nil {
+			return fmt.Errorf("--to must look like 2026-12-01T10:30:00Z or 2026-12-01T11:30:00+01:00")
+		}
+		body["targetTime"] = t
+	}
+	var d database
+	if err := c.do("POST", "/v1/projects/"+url.PathEscape(l.Project)+"/databases/trash/"+url.PathEscape(ref)+"/restore", body, &d); err != nil {
+		return err
+	}
+	fmt.Printf("→ restoring the deleted database %s into a new database %s ", ref, d.Slug)
+	if err := waitDatabase(c, d.ID, "shipo db link "+d.Slug); err != nil {
+		return err
+	}
+	fmt.Printf("  To give it to this service: shipo db link %s\n", d.Slug)
 	return nil
 }
 

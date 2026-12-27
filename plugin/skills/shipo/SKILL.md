@@ -117,9 +117,12 @@ European servers. You act with an **agent key**: the user stays in control.
    [build]                          # in a monorepo, or with a Dockerfile not at the root
    dockerfile = "docker/web.Dockerfile"   # from the source's root
    context = "apps/web"                   # the folder the build sees
+   watch = ["packages/shared/**"]         # more paths whose changes rebuild it (and preview it)
    ```
    Per service without a shipo.toml: `shipo set dockerfile=docker/web.Dockerfile context=apps/web`
-   (or `update_service` with `{"dockerfile": …, "buildContext": …}`; `""` removes them).
+   (or `update_service` with `{"dockerfile": …, "buildContext": …}`; `""` removes them). A push or a
+   pull request rebuilds (previews) only the services whose folder or watch paths it changes:
+   `shipo set watch="packages/shared/**,package.json"`.
 4. Cron jobs: one that only calls the app (Vercel-style `/api/cron/...`) needs no build:
    `shipo init <project> --service ping --cron "*/5 * * * *" --http '${{web.URL}}/api/cron/x'` (the internal
    address: no proxy timeout), with `CRON_SECRET` set by the user. One that runs the app's own code:
@@ -158,6 +161,9 @@ is replaced. It deletes itself when it expires (default 7 days with data, 30 day
 `pre_deploy` migrations run with a backup of the linked Postgres databases taken just before; if that backup
 fails, the migration does not run. Before a risky manual change, call `backup_database` yourself. Prefer
 migrations that add before they remove (new column, deploy, then drop the old one in a later deploy).
+A Postgres database deleted by mistake keeps its backups 30 days: `shipo db trash` lists them,
+`shipo db restore --deleted NAME [--to TIME]` makes a new database from them (an agent's request waits for
+a person's approval), then `shipo db link NAME` and redeploy.
 
 ## Good habits
 
