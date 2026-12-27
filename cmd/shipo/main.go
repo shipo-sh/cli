@@ -41,7 +41,9 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
   shipo up -f compose.yaml [--yes]      then deploy it (asks first; --yes for agents and CI) [--project P]
   shipo up --image n8nio/n8n:latest     deploy a ready-made image (set its port: shipo set port=5678)
   shipo status                          the service and its latest deployments, and the variables its
-                                        shipo.toml requires (required_variables) that it lacks
+                                        shipo.toml requires (required_variables) that it lacks; a cron
+                                        service's recent runs: pending (no machine yet), running, succeeded,
+                                        failed, how long, and why it waits or failed
   shipo service [list] | rm NAME        the project's services; rm deletes one (databases stay)
   shipo service open [NAME]             open a service in the browser (a private one with an access link)
   shipo service public|private [NAME]   who can open it: anyone, or only your access links
@@ -109,15 +111,15 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
                                         [deploy] start, pre_deploy, healthcheck, port, replicas,
                                         cpu, memory, schedule, timeout, scratch (applied by each build);
                                         [build] dockerfile = "docker/web.Dockerfile", context = "apps/web"
-  shipo events [-n 50]                  what happened: deploys, crashes, failed cron runs
+  shipo events [-n 50]                  what happened: deploys, crashes, failed cron runs, runs waiting for a machine
   shipo notify add URL [--events …]     send them to Slack, Discord or any webhook (list, test, rm)
   shipo notify add --email ADDRESS      … to an e-mail address (confirmed first unless a member's)
   shipo notify add --telegram           … to a Telegram chat or group (a link to open, then Start)
-                                        --events: deploy.live, deploy.failed, service.crashed, cron.failed,
+                                        --events: deploy.live, deploy.failed, service.crashed, cron.failed, cron.stuck,
                                         service.scaled, approval.requested, volume.full, volume.grown,
                                         service.down, service.up, service.errors, service.slow, alerts.paused
   shipo usage [--from 2026-12-01]       what the project used this month
-  shipo run                             run a cron service now, outside its schedule
+  shipo run                             run a cron service now, outside its schedule (shipo status: its runs)
   shipo volume add /data [--size GB]    a disk kept across deploys (list, resize, set, detach, attach, wipe, rm, trash, restore)
   shipo bucket add files                an S3 bucket (ls, cp, rm, link, unlink, public, private, delete)
   shipo domain add www.example.tn       your own domain, with HTTPS (list, rm)
@@ -180,6 +182,15 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := all[0], all[1:]
+	// Help never does anything else (help.go): checked before any command runs.
+	if cmd == "help" && len(args) > 0 {
+		fmt.Print(commandHelp(args[0], args[1:]))
+		return
+	}
+	if helpWanted(args) {
+		fmt.Print(commandHelp(cmd, args))
+		return
+	}
 	// A notice on stderr once the command is done, when a newer CLI is out (checked once a day).
 	notice := func() {}
 	if cmd != "upgrade" && cmd != "ssh" && cmd != "shell" {
@@ -218,7 +229,7 @@ func main() {
 	case "set":
 		err = setCmd(args)
 	case "run":
-		err = runNow()
+		err = runNow(args, os.Stdout)
 	case "volume", "volumes":
 		err = volumeCmd(args)
 	case "bucket", "buckets":
@@ -660,6 +671,12 @@ func status() error {
 		fmt.Printf("git: github.com/%s, branch %s%s: each push deploys\n", *svc.GitRepo, deref(svc.GitBranch), dir)
 	}
 	printMissing(svc.MissingVariables)
+	if svc.SizeWarning != "" {
+		fmt.Println("⚠ " + svc.SizeWarning)
+	}
+	if svc.Kind == "cron" {
+		printCronRuns(os.Stdout, c, l.ServiceID, svc)
+	}
 	fmt.Println()
 	if len(ds) == 0 {
 		fmt.Println("no deployment yet: shipo up")
@@ -1002,6 +1019,9 @@ func setCmd(args []string) error {
 	if _, set := patch["scratchGb"]; set || svc.ScratchGB != nil {
 		fmt.Printf("  %s\n", svc.scratch())
 	}
+	if svc.SizeWarning != "" {
+		fmt.Printf("⚠ %s\n", svc.SizeWarning)
+	}
 	if _, only := patch["sleepAfter"]; only && len(patch) == 1 {
 		fmt.Printf("  %s\n", svc.sleep())
 		return nil
@@ -1015,19 +1035,6 @@ func orDefault(s *string, def string) string {
 		return def
 	}
 	return *s
-}
-
-func runNow() error {
-	c, l, err := linked()
-	if err != nil {
-		return err
-	}
-	var out struct{ Job string }
-	if err := c.do("POST", "/v1/services/"+l.ServiceID+"/run", nil, &out); err != nil {
-		return err
-	}
-	fmt.Printf("✓ started %s; its output: shipo logs\n", out.Job)
-	return nil
 }
 
 func parseMemory(v string) (int, error) {

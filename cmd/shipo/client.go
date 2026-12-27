@@ -72,6 +72,8 @@ type service struct {
 	// MissingVariables: what the shipo.toml of its latest build requires (required_variables)
 	// that it does not have; its next deployment fails with MISSING_VARIABLES until they are set.
 	MissingVariables []requiredVariable `json:"missingVariables"`
+	// SizeWarning: its instances ask more memory than any machine has, so they can never start.
+	SizeWarning string `json:"sizeWarning"`
 }
 
 // timeout says how long a cron run may last, or how long a new version may take to start.
