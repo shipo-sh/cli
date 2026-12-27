@@ -19,6 +19,9 @@ type cronRun struct {
 	PendingSince    *time.Time `json:"pendingSince"`
 	Reason          string     `json:"reason"`
 	NeverFits       bool       `json:"neverFits"`
+	// The most memory the run used (its pod, from the metrics) and what it may use.
+	PeakMemoryBytes  *int64 `json:"peakMemoryBytes"`
+	MemoryLimitBytes *int64 `json:"memoryLimitBytes"`
 }
 
 // runNow starts a run of the folder's cron service now: shipo run. It takes no argument (its
@@ -83,11 +86,34 @@ func writeCronRuns(w io.Writer, runs []cronRun, svc service, now time.Time) {
 			took = roundDur(time.Duration(*r.DurationSeconds) * time.Second)
 		}
 		line := fmt.Sprintf("  %s %-9s %-8s %-9s %-14s", icon, r.State, r.Trigger, agoAt(r.CreatedAt, now), took)
+		if p := peakText(r); p != "" {
+			line += "  " + p
+		}
 		if r.Reason != "" {
 			line += "  " + r.Reason
 		}
 		fmt.Fprintln(w, strings.TrimRight(line, " "))
 	}
+}
+
+// peakText: "peak 3.1 GB of 4 GB" (so far while it runs), "" when nothing was measured.
+func peakText(r cronRun) string {
+	if r.PeakMemoryBytes == nil {
+		return ""
+	}
+	out := "peak " + bytesText(*r.PeakMemoryBytes)
+	if r.MemoryLimitBytes != nil && *r.MemoryLimitBytes > 0 {
+		out += " of " + bytesText(*r.MemoryLimitBytes)
+	}
+	return out
+}
+
+// bytesText: 3.1 GB, 4 GB, 380 MB.
+func bytesText(b int64) string {
+	if b >= 1<<30 {
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(b)/(1<<30)), ".0") + " GB"
+	}
+	return fmt.Sprintf("%d MB", b>>20)
 }
 
 // roundDur: 45s, 12m, 1h05m.

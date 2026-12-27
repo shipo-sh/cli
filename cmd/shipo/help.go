@@ -27,7 +27,7 @@ var aliases = map[string]string{
 	"deploy": "up", "why": "incident", "update": "upgrade", "shell": "ssh", "volumes": "volume", "buckets": "bucket",
 	"member": "members", "invitation": "invitations", "projects": "project", "environments": "environment",
 	"services": "service", "templates": "template", "domains": "domain", "egress": "egress-ips", "key": "keys",
-	"approval": "approvals", "plan": "plans", "audit": "journal", "--version": "version", "-v": "version",
+	"approval": "approvals", "plan": "plans", "audit": "journal", "images": "image", "--version": "version", "-v": "version",
 }
 
 // commandHelp is a command's help: its lines of the usage (with their continuation lines), then its

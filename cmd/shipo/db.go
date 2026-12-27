@@ -20,6 +20,9 @@ type database struct {
 	StorageGB int32   `json:"storageGb"`
 	Status    string  `json:"status"`
 	Message   *string `json:"message"`
+	MemoryMB  int32   `json:"memoryMb"`
+	Eviction  *string `json:"eviction"` // Redis: allkeys-lru for a cache; absent: noeviction
+	Notice    string  `json:"notice"`   // PATCH: what the change does now
 }
 
 type dbLink struct {
@@ -33,6 +36,14 @@ const dbUsage = `usage:
   shipo db add postgres [--name NAME] [--instances 1|2|3] [--storage GB] [--var DATABASE_URL]
   shipo db add mysql|redis [--name NAME] [--storage GB] [--var …]
                          MariaDB or Redis (Valkey): one instance on a disk copied on 2 servers
+  shipo db add redis --cache
+                         a Redis used as a cache: when full, its least recently used keys go
+                         (without --cache, writes fail when full and nothing is lost)
+  shipo db set NAME memory=2GB [eviction=allkeys-lru|noeviction]
+                         its memory per instance (256 MB to 8 GB): Postgres' connections (a tenth
+                         of the MB) and buffers follow, its replicas restart first, then the primary
+                         after a switchover; MySQL and Redis restart on their disk (about 30 s);
+                         Redis keeps 75 % of it for data
   shipo db info NAME     host, port, user, password and URL (for apps that want them apart)
   shipo db shell NAME    psql, mariadb or valkey-cli on the database, nothing to install
   shipo db connect NAME [PORT]   the database on a local port, for TablePlus, DBeaver, scripts…
@@ -90,6 +101,8 @@ func dbCmd(args []string) error {
 		return dbImportCmd(args[1:])
 	case "user", "users":
 		return dbUserCmd(args[1:])
+	case "set":
+		return dbSet(args[1:], os.Stdout)
 	}
 	return errors.New(dbUsage)
 }
@@ -101,10 +114,14 @@ func dbAdd(args []string) error {
 	storage := fs.Int("storage", 1, "disk size in GB")
 	envVar := fs.String("var", "", "variable that receives the connection string (default DATABASE_URL, REDIS_URL for redis)")
 	copyFrom := fs.String("copy-from", "", "copy another Postgres into it first, from a service's variable (e.g. web.DATABASE_URL)")
+	cache := fs.Bool("cache", false, "redis: a cache (its least recently used keys go when full)")
 	fs.Parse(reorder(fs, args))
 	engine := fs.Arg(0)
 	if fs.NArg() != 1 || (engine != "postgres" && engine != "mysql" && engine != "redis") {
-		return errors.New("usage: shipo db add postgres|mysql|redis [--name NAME] [--instances N] [--storage GB] [--var VAR]")
+		return errors.New("usage: shipo db add postgres|mysql|redis [--name NAME] [--instances N] [--storage GB] [--var VAR] [--cache]")
+	}
+	if *cache && engine != "redis" {
+		return errors.New("--cache is for redis only")
 	}
 	if *envVar == "" {
 		*envVar = "DATABASE_URL"
@@ -118,7 +135,7 @@ func dbAdd(args []string) error {
 	}
 	var d database
 	if err := c.do("POST", "/v1/projects/"+l.Project+"/databases",
-		map[string]any{"name": *name, "engine": engine, "instances": *instances, "storageGb": *storage}, &d); err != nil {
+		dbCreateBody(*name, engine, *instances, *storage, *cache), &d); err != nil {
 		return err
 	}
 	fmt.Printf("→ creating %s (%s, %d instance%s, %d GB) ", d.Slug, engine, d.Instances, plural(d.Instances), d.StorageGB)
@@ -413,6 +430,12 @@ func dbList() error {
 	}
 	for _, d := range dbs {
 		line := fmt.Sprintf("%-16s %-9s %d instance%s  %2d GB  %s", d.Slug, d.Engine, d.Instances, plural(d.Instances), d.StorageGB, d.Status)
+		if d.MemoryMB > 0 {
+			line += "  " + memoryText(d.MemoryMB) + " memory"
+		}
+		if d.Eviction != nil && *d.Eviction == "allkeys-lru" {
+			line += " (cache)"
+		}
 		if d.Message != nil && d.Status != "ready" {
 			line += " (" + *d.Message + ")"
 		}
@@ -424,6 +447,77 @@ func dbList() error {
 		fmt.Println(line)
 	}
 	return nil
+}
+
+// dbCreateBody is POST /v1/projects/{p}/databases' body.
+func dbCreateBody(name, engine string, instances, storage int, cache bool) map[string]any {
+	body := map[string]any{"name": name, "engine": engine, "instances": instances, "storageGb": storage}
+	if cache {
+		body["cache"] = true
+	}
+	return body
+}
+
+// dbSet changes a database's size or Redis' eviction policy: shipo db set NAME memory=2GB.
+func dbSet(args []string, w io.Writer) error {
+	if len(args) < 2 {
+		return errors.New("usage: shipo db set NAME memory=2GB [eviction=allkeys-lru|noeviction]")
+	}
+	patch, err := dbSetPatch(args[1:])
+	if err != nil {
+		return err
+	}
+	c, l, err := linked()
+	if err != nil {
+		return err
+	}
+	d, err := findDatabase(c, l, args[0])
+	if err != nil {
+		return err
+	}
+	var out database
+	if err := c.do("PATCH", "/v1/databases/"+d.ID, patch, &out); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "✓ %s: %s\n", d.Slug, out.Notice)
+	return nil
+}
+
+// dbSetPatch reads shipo db set's KEY=VALUE pairs into PATCH /v1/databases/{id}'s body.
+func dbSetPatch(pairs []string) (map[string]any, error) {
+	patch := map[string]any{}
+	for _, kv := range pairs {
+		k, v, ok := strings.Cut(kv, "=")
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("%q is not KEY=VALUE (memory=2GB, eviction=allkeys-lru)", kv)
+		case k == "memory":
+			mb, err := parseMemory(v)
+			if err != nil {
+				return nil, err
+			}
+			if mb < 256 || mb > 8192 {
+				return nil, errors.New("a database's memory is between 256MB and 8GB")
+			}
+			patch["memoryMb"] = mb
+		case k == "eviction":
+			if v != "allkeys-lru" && v != "noeviction" {
+				return nil, errors.New("eviction is allkeys-lru (a cache) or noeviction (writes fail when full)")
+			}
+			patch["eviction"] = v
+		default:
+			return nil, fmt.Errorf("unknown setting %q: memory=, eviction=", k)
+		}
+	}
+	return patch, nil
+}
+
+// memoryText: 512 MB, 1 GB, 1.5 GB.
+func memoryText(mb int32) string {
+	if mb >= 1024 {
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(mb)/1024), ".0") + " GB"
+	}
+	return fmt.Sprintf("%d MB", mb)
 }
 
 func findDatabase(c *client, l link, name string) (database, error) {

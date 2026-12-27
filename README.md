@@ -23,7 +23,24 @@ For a cron service, `shipo status` lists its recent runs (scheduled and `shipo r
 has taken it yet), running, succeeded or failed, how long, and why it waits or failed, e.g. `no machine has
 8 GB of memory free right now (largest free: 5.5 GB)`. A size larger than any machine has is said by
 `shipo set memory=…`, `shipo status` and `shipo run`. `shipo events` shows `cron.stuck` when a run has
-waited 5 minutes for a machine.
+waited 5 minutes for a machine. Each run shows the most memory it used against its size, e.g.
+`peak 3.1 GB of 4 GB` (from the metrics; absent while none were measured).
+
+A private image (e.g. on ghcr.io) needs a login to the registry, given once per service; the token is read
+from stdin only, checked with the registry, stored encrypted and never shown again:
+
+```sh
+echo "$GHCR_TOKEN" | shipo image login ghcr.io --username my-bot --password-stdin   # ghcr.io: a token with read:packages
+shipo up --image ghcr.io/my-org/app:1.4
+shipo image                    # the registry and user it pulls with
+shipo image logout             # remove it
+```
+
+A database's memory per instance is changed with `shipo db set NAME memory=2GB` (256 MB to 8 GB). Postgres'
+connections and buffers follow; with replicas, they restart first and the primary is switched over, a
+single instance restarts (about a minute). MySQL and Redis restart on their disk (about 30 s). A Redis
+keeps 75 % of its memory for data; `shipo db add redis --cache` (or `shipo db set NAME eviction=allkeys-lru`)
+makes it a cache that drops its least recently used keys when full, instead of refusing writes.
 
 ## License
 
