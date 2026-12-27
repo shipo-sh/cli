@@ -16,7 +16,14 @@ The script checks the download against the release's SHA-256 checksums and insta
 `/usr/local/bin` (or `~/.local/bin`). On Windows, take `shipo_windows_amd64.zip` from the
 [releases](https://github.com/shipo-sh/cli/releases).
 
-`shipo help` lists every command. The CLI only talks to the public Shipo API.
+`shipo help` lists every command; `shipo help run`, `shipo run --help` or `-h` after any command prints
+that command's help and does nothing else (no request is sent). The CLI only talks to the public Shipo API.
+
+For a cron service, `shipo status` lists its recent runs (scheduled and `shipo run`): pending (no machine
+has taken it yet), running, succeeded or failed, how long, and why it waits or failed, e.g. `no machine has
+8 GB of memory free right now (largest free: 5.5 GB)`. A size larger than any machine has is said by
+`shipo set memory=…`, `shipo status` and `shipo run`. `shipo events` shows `cron.stuck` when a run has
+waited 5 minutes for a machine.
 
 ## License
 
