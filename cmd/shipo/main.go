@@ -111,10 +111,14 @@ const usage = `shipo — deploy apps and databases on the European cloud made fo
                                         1 to 50 GB, emptied at each run or restart (0: none)
   shipo set dockerfile=docker/web.Dockerfile context=apps/web   the Dockerfile to build with and the
                                         folder the build sees, from the source's root (empty: removed)
+  shipo set watch="packages/shared/**,package.json"   in a monorepo, more paths whose changes rebuild
+                                        this service and give it a pull request preview, besides its
+                                        own folder (globs from the repo's root; empty: removed)
                                         all of these can live in a shipo.toml next to the code:
                                         [deploy] start, pre_deploy, healthcheck, port, replicas,
                                         cpu, memory, schedule, timeout, scratch (applied by each build);
-                                        [build] dockerfile = "docker/web.Dockerfile", context = "apps/web"
+                                        [build] dockerfile = "docker/web.Dockerfile", context = "apps/web",
+                                        watch = ["packages/shared/**"]
   shipo events [-n 50]                  what happened: deploys, crashes, failed cron runs, runs waiting for a machine
   shipo notify add URL [--events …]     send them to Slack, Discord or any webhook (list, test, rm)
   shipo notify add --email ADDRESS      … to an e-mail address (confirmed first unless a member's)
@@ -934,6 +938,15 @@ func scale(args []string) error {
 	return nil
 }
 
+// watchPaths reads shipo set watch=a,b (commas or spaces; empty: none).
+func watchPaths(v string) []string {
+	out := []string{}
+	for _, f := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' }) {
+		out = append(out, f)
+	}
+	return out
+}
+
 func setCmd(args []string) error {
 	if len(args) == 0 {
 		return errors.New(`usage: shipo set start="CMD" | schedule="0 3 * * *"`)
@@ -959,6 +972,8 @@ func setCmd(args []string) error {
 			patch["dockerfile"] = v
 		case k == "context" || k == "build-context" || k == "build_context":
 			patch["buildContext"] = v
+		case k == "watch":
+			patch["watchPaths"] = watchPaths(v)
 		case k == "port":
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -1000,7 +1015,7 @@ func setCmd(args []string) error {
 			}
 			patch["scratchGb"] = gb
 		default:
-			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck, predeploy, sleep, image-from, dockerfile, context, timeout or scratch", k)
+			return fmt.Errorf("unknown setting %q: start, schedule, port, cpu, memory, healthcheck, predeploy, sleep, image-from, dockerfile, context, watch, timeout or scratch", k)
 		}
 	}
 	c, l, err := linked()
@@ -1022,6 +1037,13 @@ func setCmd(args []string) error {
 	}
 	if svc.Dockerfile != nil || svc.BuildContext != nil {
 		fmt.Printf("  build: %s in %s\n", orDefault(svc.Dockerfile, "Dockerfile"), orDefault(svc.BuildContext, "the root"))
+	}
+	if _, set := patch["watchPaths"]; set || len(svc.WatchPaths) > 0 {
+		if len(svc.WatchPaths) == 0 {
+			fmt.Println("  watch: its own folder only")
+		} else {
+			fmt.Printf("  watch: its own folder and %s\n", strings.Join(svc.WatchPaths, ", "))
+		}
 	}
 	_, setTimeout := patch["timeoutSeconds"]
 	if svc.Kind == "cron" && (setTimeout || svc.TimeoutSeconds != nil) {

@@ -96,3 +96,58 @@ func TestRestoreRefusedLocally(t *testing.T) {
 		}
 	}
 }
+
+// TestRestoreDeletedDatabaseCLI: shipo db trash lists the deleted databases, shipo db restore
+// --deleted NAME asks the project's route (never the database routes) and follows the new one.
+func TestRestoreDeletedDatabaseCLI(t *testing.T) {
+	var calls []string
+	var sent map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/v1/projects/p1/databases/trash":
+			io.WriteString(w, `[{"id":"b1","slug":"main","engine":"postgres","storageGb":2,"deletedAt":"2026-12-20T10:00:00Z","restoreUntil":"2027-01-19T10:00:00Z"}]`)
+		case r.Method == "POST" && r.URL.Path == "/v1/projects/p1/databases/trash/main/restore":
+			json.NewDecoder(r.Body).Decode(&sent)
+			w.WriteHeader(201)
+			io.WriteString(w, `{"id":"b2","slug":"main-back","engine":"postgres","status":"creating"}`)
+		case r.Method == "GET" && r.URL.Path == "/v1/databases/b2":
+			io.WriteString(w, `{"id":"b2","slug":"main-back","engine":"postgres","status":"ready"}`)
+		default:
+			w.WriteHeader(404)
+			io.WriteString(w, `{"error":"not found"}`)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("SHIPO_API", srv.URL)
+	t.Setenv("SHIPO_TOKEN", "test")
+	dir := t.TempDir()
+	os.WriteFile(dir+"/.shipo.json", []byte(`{"project":"p1","service":"web","serviceId":"s1"}`), 0o644)
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	os.Chdir(dir)
+
+	var out bytes.Buffer
+	if err := dbTrash(nil, &out); err != nil || !strings.Contains(out.String(), "main") || !strings.Contains(out.String(), "restore --deleted") {
+		t.Fatalf("trash: %v %s", err, out.String())
+	}
+	out.Reset()
+	printDeletedDatabases(&out, nil)
+	if !strings.Contains(out.String(), "no deleted database") {
+		t.Errorf("empty: %s", out.String())
+	}
+	if err := dbRestore([]string{"--deleted", "main", "--backup", "bk1"}); err == nil || !strings.Contains(err.Error(), "point in time") {
+		t.Errorf("--backup: %v", err)
+	}
+	if err := dbRestore([]string{"--deleted", "main", "--to", "2026-12-20T09:00:00Z", "--name", "main-back"}); err != nil {
+		t.Fatalf("restore: %v (%v)", err, calls)
+	}
+	if sent["name"] != "main-back" || sent["targetTime"] != "2026-12-20T09:00:00Z" {
+		t.Errorf("sent %v", sent)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "POST /v1/databases/") {
+			t.Errorf("a database route was asked: %v", calls)
+		}
+	}
+}

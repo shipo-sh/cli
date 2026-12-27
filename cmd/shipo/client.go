@@ -67,6 +67,7 @@ type service struct {
 	MemoryMB            int32      `json:"memoryMb"`
 	Dockerfile          *string    `json:"dockerfile"`     // relative to the source's root; nil: shipo.toml's [build], else ./Dockerfile
 	BuildContext        *string    `json:"buildContext"`   // the folder the build sees; nil: shipo.toml's [build], else the root
+	WatchPaths          []string   `json:"watchPaths"`     // more paths whose changes rebuild it (monorepo)
 	TimeoutSeconds      *int32     `json:"timeoutSeconds"` // cron: how long a run may last; nil: the default hour
 	ScratchGB           *int32     `json:"scratchGb"`      // a temporary disk at /work ($SHIPO_SCRATCH_DIR); nil: none
 	// MissingVariables: what the shipo.toml of its latest build requires (required_variables)
